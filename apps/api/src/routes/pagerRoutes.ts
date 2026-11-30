@@ -4,7 +4,7 @@ import { prisma } from "../db.js";
 import { alertCommandLabel, includePagerAlert, serializePagerAlert, transitionAlert } from "../services/alertService.js";
 import { createAlertSystemMessages, serializeMessage } from "../services/communicationService.js";
 import { ACTIVE_ALERT_STATUSES } from "../services/permissions.js";
-import { triggerAlertAcknowledged } from "../services/powerAutomateService.js";
+import { sendAlertResolved, triggerAlertAcknowledged } from "../services/powerAutomateService.js";
 import { notifyAccepted } from "../services/push.js";
 import { workOrderAccepted, workOrderResolved } from "../services/workOrders.js";
 import { emitChannel, emitCompany } from "../services/realtime.js";
@@ -146,6 +146,19 @@ export async function pagerRoutes(app: FastifyInstance) {
         }
       }
 
+      if (action === "resolve") {
+        sendAlertResolved({
+          alertId: updated.id,
+          commandId: updated.commandId,
+          departmentName: updated.department.name,
+          machineName: updated.machine.name,
+          machineCode: updated.machine.code ?? null,
+          responderName: updated.responderNameText ?? null,
+          comment: null,
+          resolvedAt: updated.resolvedAt ?? new Date(),
+          source: "PAGER"
+        });
+      }
       if (action === "acknowledge") notifyAccepted(updated, updated.responderNameText || responderNameText, null);
       if (action === "acknowledge") workOrderAccepted(updated.id);
       if (action === "resolve") workOrderResolved(updated.id, null);
