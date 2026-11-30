@@ -4,7 +4,7 @@ import { prisma } from "../db.js";
 import { alertCommandLabel, includeAlert, serializeAlert, transitionAlert } from "../services/alertService.js";
 import { createAlertSystemMessages, createCommunicationMessage, ensureMachineCommunicationChannel, serializeMessage } from "../services/communicationService.js";
 import { ACTIVE_ALERT_STATUSES, canActAsResponder, canSeeDepartment, canUseMachine, machineWhereForContext, scopedDepartmentIds } from "../services/permissions.js";
-import { triggerAlertAcknowledged } from "../services/powerAutomateService.js";
+import { sendAlertResolved, triggerAlertAcknowledged } from "../services/powerAutomateService.js";
 import { notifyAccepted, notifyCancelled, notifyMessage } from "../services/push.js";
 import { workOrderAccepted, workOrderResolved } from "../services/workOrders.js";
 import { emitChannel, emitCompany } from "../services/realtime.js";
@@ -249,6 +249,19 @@ export async function alertRoutes(app: FastifyInstance) {
         }
       }
 
+      if (action === "resolve") {
+        sendAlertResolved({
+          alertId: updated.id,
+          commandId: updated.commandId,
+          departmentName: updated.department.name,
+          machineName: updated.machine.name,
+          machineCode: updated.machine.code ?? null,
+          responderName: updated.responderNameText ?? null,
+          comment: actionNote,
+          resolvedAt: updated.resolvedAt ?? new Date(),
+          source: "WEB"
+        });
+      }
       if (action === "acknowledge") notifyAccepted(updated, updated.responderNameText || ctx.user.displayName, ctx.userId);
       if (action === "cancel") notifyCancelled(updated);
       if (action === "acknowledge") workOrderAccepted(updated.id);

@@ -26,7 +26,7 @@ import {
   emitCompany
 } from "../services/realtime.js";
 
-import { triggerPowerAutomate } from "../services/powerAutomateService.js";
+import { createdText, triggerPowerAutomate } from "../services/powerAutomateService.js";
 import { notifyNewCall } from "../services/push.js";
 
 
@@ -595,6 +595,8 @@ export async function commandRoutes(app: FastifyInstance) {
           try {
             const webhookResult = await triggerPowerAutomate({
               event: "ALERT_CREATED",
+              // Ready to post: "Maintenance Alert - Press 5"
+              text: createdText(alert.department.name, machine.name),
               alertId: alert.id,
               departmentName: alert.department.name,
               machineName: machine.name,

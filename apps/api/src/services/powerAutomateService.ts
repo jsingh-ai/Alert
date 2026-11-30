@@ -88,6 +88,48 @@ export async function triggerAlertAcknowledged(input: {
     acknowledgedAt: input.acknowledgedAt.toISOString(),
     acknowledgeSeconds: input.acknowledgeSeconds,
     source: input.source,
-    message: `${input.departmentName} alert accepted on ${machineLabel}.`
+    message: `${input.departmentName} alert accepted on ${machineLabel}.`,
+    responderName: input.responderName,
+    // Ready to post: "Maintenance Alert - Press 5 Acknowledged by Ali Taha"
+    text: `${input.departmentName} Alert - ${input.machineName} Acknowledged by ${input.responderName}`
+  });
+}
+
+/** Text for a new call: "Maintenance Alert - Press 5". */
+export const createdText = (departmentName: string, machineName: string) => `${departmentName} Alert - ${machineName}`;
+
+/** A call was resolved: "Maintenance Alert - Press 5 Resolved. Technician Comment: <what they wrote>". */
+export async function triggerAlertResolved(input: {
+  alertId: string;
+  commandId: string | null;
+  departmentName: string;
+  machineName: string;
+  machineCode: string | null;
+  responderName: string | null;
+  comment: string | null;
+  resolvedAt: Date;
+  source: "WEB" | "PAGER";
+}) {
+  const comment = input.comment?.trim();
+  return triggerPowerAutomate({
+    event: "ALERT_RESOLVED",
+    alertId: input.alertId,
+    commandId: input.commandId,
+    departmentName: input.departmentName,
+    machineName: input.machineName,
+    machineCode: input.machineCode,
+    responderName: input.responderName,
+    comment: comment || null,
+    resolvedAt: input.resolvedAt.toISOString(),
+    source: input.source,
+    message: comment || null,
+    text: `${input.departmentName} Alert - ${input.machineName} Resolved.${comment ? ` Technician Comment: ${comment}` : ""}`
+  });
+}
+
+/** Send the resolved update after the response, so a slow flow never delays closing a call. Never throws. */
+export function sendAlertResolved(input: Parameters<typeof triggerAlertResolved>[0]) {
+  setImmediate(() => {
+    triggerAlertResolved(input).catch((error) => console.warn("ProcessGuard: Power Automate resolved notification failed:", error?.message ?? error));
   });
 }
