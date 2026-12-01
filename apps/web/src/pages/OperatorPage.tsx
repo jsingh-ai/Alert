@@ -633,9 +633,12 @@ function ActiveCall({ call, compact, inlineThread, threadOpen, onToggleThread, m
   const [pending, setPending] = useState<Pending>(null);
   // Departments that need a description before a call can be closed (admin setting)
   const [description, setDescription] = useState("");
+  // A Maintenance work-order call also needs the section and the failure type (their lists, see /work-order-options)
+  const [woSection, setWoSection] = useState("");
+  const [woFailure, setWoFailure] = useState("");
 
   const act = useMutation({
-    mutationFn: async ({ kind, alertIds, note }: { kind: "close" | "cancel"; alertIds: string[]; note?: string }) => {
+    mutationFn: async ({ kind, alertIds, note, section, failureReason, woAlertId }: { kind: "close" | "cancel"; alertIds: string[]; note?: string; section?: string; failureReason?: string; woAlertId?: string }) => {
       if (kind === "cancel") {
         // The screen can be a few seconds behind: never cancel a team that has just responded.
         const fresh = await api<Snapshot>(snapshotPath(machineId));
@@ -644,7 +647,7 @@ function ActiveCall({ call, compact, inlineThread, threadOpen, onToggleThread, m
         if (current.some((alert) => !alert)) throw new Error("This call was already closed.");
         if (current.some((alert) => alert?.status !== "OPEN")) throw new Error("Someone just responded, so this can't be cancelled now.");
       }
-      const results = await Promise.allSettled(alertIds.map((id) => postJson(`/api/alerts/${id}/${kind === "close" ? "resolve" : "cancel"}`, kind === "close" && note ? { note } : {})));
+      const results = await Promise.allSettled(alertIds.map((id) => postJson(`/api/alerts/${id}/${kind === "close" ? "resolve" : "cancel"}`, kind === "close" ? { ...(note ? { note } : {}), ...(id === woAlertId ? { section, failureReason } : {}) } : {})));
       const failed = results.filter((result) => result.status === "rejected").length;
       if (failed) throw new Error(failed === alertIds.length ? "That didn't go through. Try again." : "Part of that didn't go through. Check the teams below.");
     },
@@ -660,6 +663,8 @@ function ActiveCall({ call, compact, inlineThread, threadOpen, onToggleThread, m
       if (!error) {
         setPending(null);
         setDescription("");
+        setWoSection("");
+        setWoFailure("");
       }
       onChange();
     }
@@ -686,9 +691,38 @@ function ActiveCall({ call, compact, inlineThread, threadOpen, onToggleThread, m
 
   // Closing a team that needs a description: ask what the issue was, and don't let it through empty
   const needsDescription = Boolean(pending && pending.kind === "close" && call.alerts.some(({ alert }) => pending.alertIds.includes(alert.id) && alert.department.requireResolveNote));
+  // Closing a Maintenance call that has a work order: the section and failure type must be chosen first
+  const woAlertId = pending && pending.kind === "close" ? call.alerts.find(({ alert }) => pending.alertIds.includes(alert.id) && /maint/i.test(alert.department.name))?.alert.id : undefined;
+  const woOptions = useQuery({
+    queryKey: ["wo-options", woAlertId],
+    enabled: Boolean(woAlertId),
+    staleTime: 60_000,
+    retry: false,
+    queryFn: () => api<{ data?: WorkOrderOptions }>(`/api/alerts/${woAlertId}/work-order-options`, {}, { quiet: true })
+  });
+  const wo = woAlertId && woOptions.data?.data?.enabled ? woOptions.data.data : null;
+  const woLoading = Boolean(woAlertId) && woOptions.isLoading;
   const confirm = pending && (
-    <div className={`ms-confirm ${needsDescription ? "has-note" : ""}`} role="alertdialog" aria-label={pending.label}>
+    <div className={`ms-confirm ${needsDescription || wo ? "has-note" : ""}`} role="alertdialog" aria-label={pending.label}>
       <strong>{pending.label}</strong>
+      {wo && (
+        <div className="ms-confirm-wo">
+          <label>
+            <span>Section <em>Required</em></span>
+            <select value={woSection} onChange={(event) => setWoSection(event.target.value)} disabled={act.isPending}>
+              <option value="">Choose the section</option>
+              {wo.sections.map((item) => <option key={item.id} value={String(item.id)}>{item.name}</option>)}
+            </select>
+          </label>
+          <label>
+            <span>Failure type <em>Required</em></span>
+            <select value={woFailure} onChange={(event) => setWoFailure(event.target.value)} disabled={act.isPending}>
+              <option value="">Choose the failure type</option>
+              {wo.failureTypes.map((item) => <option key={item.value} value={item.value}>{item.name}</option>)}
+            </select>
+          </label>
+        </div>
+      )}
       {needsDescription && (
         <label className="ms-confirm-note">
           <span>What was the issue? <em>Required</em></span>
@@ -696,8 +730,8 @@ function ActiveCall({ call, compact, inlineThread, threadOpen, onToggleThread, m
         </label>
       )}
       <div>
-        <button type="button" className="ms-btn ghost" autoFocus={!needsDescription} onClick={() => { setPending(null); setDescription(""); }} disabled={act.isPending}>Back</button>
-        <button type="button" className={`ms-btn ${pending.kind === "close" ? "primary" : "danger"}`} onClick={() => act.mutate({ ...pending, note: needsDescription ? description.trim() : undefined })} disabled={act.isPending || disabled || (needsDescription && !description.trim())}>
+        <button type="button" className="ms-btn ghost" autoFocus={!needsDescription} onClick={() => { setPending(null); setDescription(""); setWoSection(""); setWoFailure(""); }} disabled={act.isPending}>Back</button>
+        <button type="button" className={`ms-btn ${pending.kind === "close" ? "primary" : "danger"}`} onClick={() => act.mutate({ ...pending, note: needsDescription ? description.trim() : undefined, section: wo ? woSection : undefined, failureReason: wo ? woFailure : undefined, woAlertId: wo ? woAlertId : undefined })} disabled={act.isPending || disabled || (needsDescription && !description.trim()) || woLoading || Boolean(wo && (!woSection || !woFailure))}>
           {act.isPending ? "Working…" : pending.kind === "close" ? "Yes, close it" : "Yes, cancel"}
         </button>
       </div>
@@ -962,6 +996,7 @@ function TechChoicePrompt({ machineName, onChoose, onCancel }: { machineName: st
 
 /* ---------- Closed: a short, encouraging moment ---------- */
 
+type WorkOrderOptions = { enabled: boolean; sections: Array<{ id: number; name: string }>; failureTypes: Array<{ value: string; name: string }> };
 type ClosedInfo = { id: number; teams: Array<Alert["department"]>; who: string[]; seconds: number };
 
 /** How long the moment stays up before it leaves on its own (a tap closes it sooner). */

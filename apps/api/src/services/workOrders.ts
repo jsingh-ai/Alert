@@ -1,9 +1,15 @@
 /*
  * Work orders in the maintenance app.
  *
- * Maintenance calls for a mechanical or electrical tech open a work order there:
- *   - accepted: POST 1 (workType, Created_at, machineId, Start_time). The reply holds the folio, kept on the alert.
- *   - resolved: look up the technician who accepted (GET), then POST 2 with the folio, worker, finish time and comment.
+ * Maintenance calls for a mechanical or electrical tech use two requests:
+ *   - accepted: POST 1 opens the work order: workType, Created_at, machineId, Start_time, and the worker (the technician
+ *     who accepted: their userId and categoryCode, looked up by name in their technician list).
+ *     The reply holds the folio, kept on the alert.
+ *   - resolved ("Issue fixed, close call"): POST 2 closes it: folio, the worker (same technician, with workFinishedAt and
+ *     workPerformed = their comment), sectionId, finishedAt (when the technician filled it in) and failureReason.
+ *
+ * Their catalog (WORKORDER_CATALOG_URL) gives the machine numbers and the Section / Failure type choices the technician
+ * picks when closing a call. WORKORDER_MACHINE_IDS is only a fallback for when the catalog can't be read.
  *
  * Everything is set in .env (see WORKORDER_* in .env.example). With WORKORDER_DRY_RUN=1 nothing is sent:
  * each request is written to the log instead, so it can be checked before going live.
@@ -24,8 +30,8 @@ function stamp(date: Date) {
   return `${date.getFullYear()}-${p(date.getMonth() + 1)}-${p(date.getDate())} ${p(date.getHours())}:${p(date.getMinutes())}:${p(date.getSeconds())}`;
 }
 
-/** Each request has its own key: WORKORDER_CREATE_KEY / _UPDATE_KEY / _TECH_KEY (WORKORDER_API_KEY if one key does all). */
-type Request = "CREATE" | "UPDATE" | "TECH";
+/** Each request has its own key: WORKORDER_CREATE_KEY / _TECH_KEY / _CATALOG_KEY / _CLOSE_KEY (WORKORDER_API_KEY if one key does all). */
+type Request = "CREATE" | "TECH" | "CATALOG" | "CLOSE";
 function headers(request: Request) {
   const out: Record<string, string> = { "Content-Type": "application/json", Accept: "application/json" };
   const key = env(`WORKORDER_${request}_KEY`) || env("WORKORDER_API_KEY");
@@ -35,6 +41,7 @@ function headers(request: Request) {
 }
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const norm = (value: unknown) => String(value ?? "").trim().toLowerCase().replace(/\s+/g, " ");
 
 /** Send with up to three tries (now, 2s, 10s). Returns the parsed reply. */
 async function call(label: string, request: Request, method: "GET" | "POST", url: string, body?: Json): Promise<Json> {
@@ -77,13 +84,96 @@ async function workTypeOf(alert: { id: string; companyId: string; department: { 
   return null;
 }
 
-/** Their machine number: WORKORDER_MACHINE_IDS {"Press 4":123} (by name or code), else the machine's own external id. */
-function machineNumber(machine: { name: string; code: string; radiusMachineId: string | null }) {
+/* ---------- Their catalog: machines, sections, failure types ---------- */
+
+type Catalog = {
+  machines: Array<{ id: number; name: string }>;
+  sections: Array<{ machineId: number; id: number; name: string }>;
+  failureTypes: Array<{ value: string; name: string }>;
+};
+let catalogCache: { at: number; data: Catalog } | null = null;
+let catalogFailedAt = 0;
+
+/** Read from their app (a read only request). Kept for 10 minutes; after a failure the last good copy is used. */
+async function getCatalog(): Promise<Catalog | null> {
+  const url = env("WORKORDER_CATALOG_URL");
+  if (!url) return null;
+  if (catalogCache && Date.now() - catalogCache.at < 10 * 60_000) return catalogCache.data;
+  if (Date.now() - catalogFailedAt < 30_000) return catalogCache?.data ?? null; // don't hammer a server that is down
+  try {
+    const response = await fetch(url, { headers: headers("CATALOG"), signal: AbortSignal.timeout(8_000) });
+    if (!response.ok) throw new Error(`${response.status}`);
+    const reply = (await response.json()) as Json;
+    const data: Catalog = { machines: reply.machines ?? [], sections: reply.sections ?? [], failureTypes: reply.failureTypes ?? [] };
+    if (!data.machines.length) throw new Error("the reply had no machines");
+    catalogCache = { at: Date.now(), data };
+    return data;
+  } catch (error: any) {
+    catalogFailedAt = Date.now();
+    console.warn(`ProcessGuard work order: could not read the catalog (${error?.message ?? error})${catalogCache ? ", using the last copy" : ""}.`);
+    return catalogCache?.data ?? null;
+  }
+}
+
+/** Their machine number: from their catalog by machine name (or code); WORKORDER_MACHINE_IDS {"Press 4":123} and the machine's own external id are the fallback. */
+async function machineNumber(machine: { name: string; code: string; radiusMachineId: string | null }) {
+  const catalog = await getCatalog();
+  const found = catalog?.machines.find((item) => norm(item.name) === norm(machine.name)) ?? catalog?.machines.find((item) => norm(item.name) === norm(machine.code));
+  if (found && Number.isFinite(Number(found.id))) return Number(found.id);
   let map: Json = {};
   try { map = JSON.parse(env("WORKORDER_MACHINE_IDS") || "{}"); } catch { /* ignore */ }
   const value = map[machine.name] ?? map[machine.code] ?? machine.radiusMachineId;
   const number = Number(value);
   return value !== undefined && value !== null && value !== "" && Number.isFinite(number) ? number : null;
+}
+
+/* ---------- What the technician picks when closing ---------- */
+
+export type WorkOrderOptions = {
+  enabled: boolean;
+  sections: Array<{ id: number; name: string }>;
+  failureTypes: Array<{ value: string; name: string }>;
+};
+
+/** The Section and Failure type choices for closing this call. enabled=false when it is not a work-order call, or their catalog can't be read. */
+export async function workOrderOptions(alertId: string): Promise<WorkOrderOptions> {
+  const off: WorkOrderOptions = { enabled: false, sections: [], failureTypes: [] };
+  if (!enabled() || !env("WORKORDER_CATALOG_URL")) return off;
+  const alert = await loadAlert(alertId);
+  if (!alert || !(await workTypeOf(alert))) return off;
+  const catalog = await getCatalog();
+  const machineId = catalog ? await machineNumber(alert.machine) : null;
+  if (!catalog || machineId === null) return off;
+  const sections = catalog.sections.filter((item) => item.machineId === machineId).map(({ id, name }) => ({ id, name }));
+  if (!sections.length || !catalog.failureTypes.length) return off;
+  return { enabled: true, sections, failureTypes: catalog.failureTypes };
+}
+
+export type WorkOrderAnswers = { sectionId: number; sectionName: string; failureReason: string; failureName: string };
+
+/** Closing a work-order call needs both choices, and they must be real options for that machine. Not a work-order call: nothing to check. */
+export async function checkWorkOrderAnswers(alertId: string, section: unknown, failureReason: unknown): Promise<{ ok: true; answers: WorkOrderAnswers | null } | { ok: false; error: string }> {
+  const options = await workOrderOptions(alertId);
+  if (!options.enabled) return { ok: true, answers: null };
+  const chosenSection = options.sections.find((item) => String(item.id) === String(section));
+  const chosenFailure = options.failureTypes.find((item) => item.value === failureReason);
+  if (!chosenSection || !chosenFailure) return { ok: false, error: "Choose the section and the failure type before closing." };
+  return { ok: true, answers: { sectionId: chosenSection.id, sectionName: chosenSection.name, failureReason: chosenFailure.value, failureName: chosenFailure.name } };
+}
+
+export async function saveWorkOrderAnswers(alertId: string, answers: WorkOrderAnswers) {
+  await prisma.andonAlert.update({
+    where: { id: alertId },
+    data: { woSectionId: answers.sectionId, woSectionName: answers.sectionName, woFailureReason: answers.failureReason, woFailureName: answers.failureName }
+  });
+}
+
+/** The account that accepted: the same person the Reports page shows as responder.
+ *  (responderNameText is overwritten by whoever presses resolve, often a shared station login.) */
+async function accepterName(alert: { id: string; responderNameText: string | null; acknowledgedByUser: { displayName: string } | null }) {
+  if (alert.acknowledgedByUser?.displayName) return alert.acknowledgedByUser.displayName;
+  const event = await prisma.alertEvent.findFirst({ where: { alertId: alert.id, eventType: "ACKNOWLEDGED" }, orderBy: { createdAt: "asc" }, select: { actorNameText: true } });
+  return event?.actorNameText || alert.responderNameText || "";
 }
 
 /* ---------- Pending work orders (so a quick resolve waits for the folio) ---------- */
@@ -114,26 +204,40 @@ async function open(alertId: string): Promise<string | null> {
     console.log(`ProcessGuard work order: skipped ${alert.machine.name} (${alert.department.name}): not a Maintenance call with Mechanical or Electrical chosen.`);
     return null;
   }
-  const machineId = machineNumber(alert.machine);
+  const machineId = await machineNumber(alert.machine);
   if (machineId === null) {
-    console.warn(`ProcessGuard work order: no machine number for ${alert.machine.name} (${alert.machine.code}); add it to WORKORDER_MACHINE_IDS. Skipped.`);
+    console.warn(`ProcessGuard work order: no machine number for ${alert.machine.name} (${alert.machine.code}): it is not in their catalog and not in WORKORDER_MACHINE_IDS. Skipped.`);
     return null;
   }
-  const reply = await call("open", "CREATE", "POST", env("WORKORDER_CREATE_URL"), {
-    data: { workType, Created_at: stamp(alert.createdAt), machineId, Start_time: stamp(alert.acknowledgedAt) }
-  });
+  const name = await accepterName(alert);
+  const tech = name ? await findTech(name, workType) : null;
+  console.log(`ProcessGuard work order: ${alert.machine.name} accepted by "${name}"${tech ? ` (technician ${tech.userId}, ${tech.categoryCode})` : ""}${dryRun() ? " (dry run)" : ""}.`);
+  if (!tech) console.warn(`ProcessGuard work order: technician "${name}" was not found in the technician list: the work order is opened without a worker.`);
+  let reply: Json;
+  try {
+    reply = await call("open", "CREATE", "POST", env("WORKORDER_CREATE_URL"), {
+      data: {
+        workType,
+        Created_at: stamp(alert.createdAt),
+        machineId,
+        Start_time: stamp(alert.acknowledgedAt),
+        ...(tech ? { workers: [{ userId: tech.userId, categoryCode: tech.categoryCode }] } : {})
+      }
+    });
+  } catch (error: any) {
+    // Say who was sent, so a rejected worker can be checked by hand
+    throw new Error(`${error?.message ?? error} [sent ${alert.machine.name} (${machineId}), ${workType}, worker: ${tech ? `${name}, userId ${tech.userId}, ${tech.categoryCode}` : "none"}]`);
+  }
   const folio: string | null = reply.workOrder?.folio ?? (reply.__dryRun ? "DRY-RUN" : null);
   if (!folio) throw new Error(`open: the reply had no workOrder.folio (${JSON.stringify(reply).slice(0, 200)})`);
   if (!reply.__dryRun) {
     await prisma.andonAlert.update({ where: { id: alertId }, data: { externalRef: folio } });
-    console.log(`ProcessGuard work order: opened ${folio} for ${alert.machine.name} (${workType}).`);
+    console.log(`ProcessGuard work order: opened ${folio} for ${alert.machine.name} (${workType})${tech ? `, assigned to ${name}` : ""}.`);
   }
   return folio;
 }
 
 /* ---------- Technicians ---------- */
-
-const norm = (value: unknown) => String(value ?? "").trim().toLowerCase().replace(/\s+/g, " ");
 
 /** Find the technician by name: { userId, categoryCode }. WORKORDER_TECH_URL may hold {name}, else the whole list is read. */
 async function findTech(name: string, workType: string): Promise<{ userId: number | string; categoryCode: string } | null> {
@@ -174,29 +278,38 @@ async function close(alertId: string, comment: string | null) {
     console.log(`ProcessGuard work order: nothing to close for ${alert.machine.name}: no work order was opened for this call.`);
     return;
   }
-  const finishedAt = stamp(alert.resolvedAt ?? new Date());
-  // The account that accepted: the same person the Reports page shows as responder.
-  // (responderNameText is overwritten by whoever presses resolve, often a shared station login.)
-  const accepted = alert.acknowledgedByUser?.displayName ? null : await prisma.alertEvent.findFirst({ where: { alertId, eventType: "ACKNOWLEDGED" }, orderBy: { createdAt: "asc" }, select: { actorNameText: true } });
-  const name = alert.acknowledgedByUser?.displayName || accepted?.actorNameText || alert.responderNameText || "";
-  const workType = (await workTypeOf(alert)) ?? "mechanical";
-  console.log(`ProcessGuard work order: ${folio} was accepted by "${name}"${dryRun() ? " (dry run)" : ""}.`);
-  const tech = name ? await findTech(name, workType) : null;
-  if (!tech) {
-    console.warn(`ProcessGuard work order: technician "${name}" was not found in the technician list, so ${folio} was not updated.`);
+  const closeUrl = env("WORKORDER_CLOSE_URL");
+  if (!closeUrl) {
+    console.warn(`ProcessGuard work order: ${folio} was not closed: WORKORDER_CLOSE_URL is not set.`);
     return;
   }
+  if (alert.woSectionId === null || !alert.woFailureReason) {
+    console.warn(`ProcessGuard work order: ${folio} was not closed: no section / failure type was chosen for this call.`);
+    return;
+  }
+  // The technician who accepted (same worker as when the order was opened)
+  const name = await accepterName(alert);
+  const workType = (await workTypeOf(alert)) ?? "mechanical";
+  const tech = name ? await findTech(name, workType) : null;
+  if (!tech) {
+    console.warn(`ProcessGuard work order: technician "${name}" was not found in the technician list, so ${folio} was not closed.`);
+    return;
+  }
+  // finishedAt: when the technician filled it in (the moment they pressed "Issue fixed, close call")
+  const finishedAt = stamp(alert.resolvedAt ?? new Date());
   try {
-    await call("close", "UPDATE", "POST", env("WORKORDER_UPDATE_URL") || env("WORKORDER_CREATE_URL"), {
+    await call("close", "CLOSE", "POST", closeUrl, {
       data: {
         folio,
         workers: [{ userId: tech.userId, categoryCode: tech.categoryCode, workFinishedAt: finishedAt, workPerformed: comment?.trim() || "" }],
-        finishedAt
+        sectionId: alert.woSectionId,
+        finishedAt,
+        failureReason: alert.woFailureReason
       }
     });
   } catch (error: any) {
     // Say who was sent, so a rejected worker can be checked by hand
-    throw new Error(`${error?.message ?? error} [sent ${folio}: ${name}, userId ${tech.userId}, ${tech.categoryCode}, work type ${workType}]`);
+    throw new Error(`${error?.message ?? error} [sent ${folio}: ${name}, userId ${tech.userId}, ${tech.categoryCode}, section ${alert.woSectionId}, ${alert.woFailureReason}]`);
   }
-  if (!dryRun()) console.log(`ProcessGuard work order: closed ${folio} (${name}, ${tech.categoryCode}).`);
+  if (!dryRun()) console.log(`ProcessGuard work order: closed ${folio} (${name}, section ${alert.woSectionName}, failure ${alert.woFailureName}).`);
 }

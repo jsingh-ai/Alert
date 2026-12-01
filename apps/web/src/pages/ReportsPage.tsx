@@ -23,6 +23,8 @@ type ReportRow = {
   priority: string;
   displayMessage?: string | null;
   operatorNote?: string | null;
+  /** What the technician wrote when resolving the call */
+  technicianComment?: string | null;
   createdAt: string;
   acknowledgedAt?: string | null;
   resolvedAt?: string | null;
@@ -807,11 +809,11 @@ function csv(value: unknown) {
 }
 
 function exportCsv(rows: ReportRow[]) {
-  const headers = ["Created", "Machine group", "Machine", "Code", "Department", "Responder", "Call", "Reason", "Status", "Priority", "Response (s)", "Fix (s)", "Total (s)", "Closed", "Message"];
+  const headers = ["Created", "Machine group", "Machine", "Code", "Department", "Responder", "Call", "Reason", "Status", "Priority", "Response (s)", "Fix (s)", "Total (s)", "Closed", "Message", "Technician comment"];
   const lines = rows.map((r) => [
     r.createdAt, r.machine.groupName, r.machine.name, r.machine.code, r.department.name, r.responder?.name ?? "",
     r.commandLabel, r.issueType?.name ?? "General help", r.status, r.priority,
-    r.acknowledgeSeconds ?? "", r.clearSeconds ?? "", r.resolveSeconds ?? "", r.resolvedAt ?? "", r.displayMessage ?? r.operatorNote ?? ""
+    r.acknowledgeSeconds ?? "", r.clearSeconds ?? "", r.resolveSeconds ?? "", r.resolvedAt ?? "", r.displayMessage ?? r.operatorNote ?? "", r.technicianComment ?? ""
   ].map(csv).join(","));
   const blob = new Blob([[headers.map(csv).join(","), ...lines].join("\n")], { type: "text/csv;charset=utf-8" });
   const url = URL.createObjectURL(blob);

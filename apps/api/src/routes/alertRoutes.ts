@@ -6,7 +6,7 @@ import { createAlertSystemMessages, createCommunicationMessage, ensureMachineCom
 import { ACTIVE_ALERT_STATUSES, canActAsResponder, canSeeDepartment, canUseMachine, machineWhereForContext, scopedDepartmentIds } from "../services/permissions.js";
 import { triggerAlertAcknowledged } from "../services/powerAutomateService.js";
 import { notifyAccepted, notifyCancelled, notifyMessage } from "../services/push.js";
-import { workOrderAccepted, workOrderResolved } from "../services/workOrders.js";
+import { checkWorkOrderAnswers, saveWorkOrderAnswers, workOrderAccepted, workOrderOptions, workOrderResolved, type WorkOrderAnswers } from "../services/workOrders.js";
 import { emitChannel, emitCompany } from "../services/realtime.js";
 
 function cleanString(value: unknown) {
@@ -100,6 +100,15 @@ export async function alertRoutes(app: FastifyInstance) {
     return runAction(request, reply, "cancel");
   });
 
+  // What the technician chooses when closing a work-order call: the sections for this machine and the failure types
+  app.get("/api/alerts/:id/work-order-options", { preHandler: app.authenticate }, async (request, reply) => {
+    const ctx = request.membershipContext!;
+    const alertId = cleanString((request.params as { id: string }).id);
+    const found = await prisma.andonAlert.findFirst({ where: { id: alertId, companyId: ctx.companyId }, select: { id: true } });
+    if (!found) return reply.code(404).send({ success: false, error: "Alert not found." });
+    return { success: true, data: await workOrderOptions(found.id) };
+  });
+
   app.post("/api/alerts/:id/notes", { preHandler: app.authenticate }, async (request, reply) => {
     return runAction(request, reply, "note");
   });
@@ -107,7 +116,7 @@ export async function alertRoutes(app: FastifyInstance) {
   async function runAction(request: any, reply: any, action: "acknowledge" | "arrive" | "resolve" | "cancel" | "note") {
     const ctx = request.membershipContext!;
     const params = request.params as { id: string };
-    const body = (request.body ?? {}) as { note?: string; responderNameText?: string; clientMessageId?: string };
+    const body = (request.body ?? {}) as { note?: string; responderNameText?: string; clientMessageId?: string; section?: unknown; failureReason?: unknown };
     const alertId = cleanString(params.id);
     if (!alertId) return reply.code(400).send({ success: false, error: "Alert id is required." });
     const actionNote = typeof body.note === "string" ? body.note.trim() : null;
@@ -118,6 +127,14 @@ export async function alertRoutes(app: FastifyInstance) {
     // Some departments need a short description of the issue before a call can be closed (admin setting)
     if (action === "resolve" && alert.department.requireResolveNote && !actionNote) {
       return reply.code(400).send({ success: false, error: "Describe the issue before closing this call." });
+    }
+
+    // A work-order call needs the section and the failure type before it can be closed
+    let workOrderAnswers: WorkOrderAnswers | null = null;
+    if (action === "resolve") {
+      const checked = await checkWorkOrderAnswers(alert.id, body.section, body.failureReason);
+      if (!checked.ok) return reply.code(400).send({ success: false, error: checked.error });
+      workOrderAnswers = checked.answers;
     }
 
     if (action === "note") {
@@ -252,7 +269,10 @@ export async function alertRoutes(app: FastifyInstance) {
       if (action === "acknowledge") notifyAccepted(updated, updated.responderNameText || ctx.user.displayName, ctx.userId);
       if (action === "cancel") notifyCancelled(updated);
       if (action === "acknowledge") workOrderAccepted(updated.id);
-      if (action === "resolve") workOrderResolved(updated.id, actionNote || null);
+      if (action === "resolve") {
+        if (workOrderAnswers) await saveWorkOrderAnswers(updated.id, workOrderAnswers).catch((error) => request.log.warn({ err: error, alertId: updated.id }, "could not save the section / failure type"));
+        workOrderResolved(updated.id, actionNote || null);
+      }
       emitCompany(ctx.companyId, "alert.changed", { alertId: updated.id, commandId: updated.commandId, action });
       for (const notification of notifications) {
         emitChannel(notification.channelId, "communication.message.created", serializeMessage(notification.message as any));
