@@ -82,7 +82,9 @@ export async function reportRoutes(app: FastifyInstance) {
         department: true,
         issueType: true,
         command: true,
-        acknowledgedByUser: { select: { id: true, displayName: true, username: true } }
+        acknowledgedByUser: { select: { id: true, displayName: true, username: true } },
+        // What the technician wrote when resolving the call (kept on the resolve event)
+        events: { where: { eventType: "RESOLVED", note: { not: null } }, select: { note: true }, orderBy: { createdAt: "desc" }, take: 1 }
       },
       orderBy: { createdAt: "desc" },
       take: MAX_REPORT_ALERTS_LOADED + 1
@@ -239,6 +241,7 @@ export async function reportRoutes(app: FastifyInstance) {
           priority: alert.priority,
           displayMessage: alert.displayMessage,
           operatorNote: alert.operatorNote,
+          technicianComment: alert.events[0]?.note ?? null,
           createdAt: alert.createdAt,
           dayKey: dayKeyInTimeZone(alert.createdAt, timeZone),
           hourKey: hourKeyInTimeZone(alert.createdAt, timeZone),
@@ -250,7 +253,7 @@ export async function reportRoutes(app: FastifyInstance) {
           clearSeconds: secondsBetween(alert.acknowledgedAt ?? alert.arrivedAt, alert.resolvedAt),
           resolveSeconds: secondsBetween(alert.createdAt, alert.resolvedAt)
         })),
-        latest: alerts.slice(0, 25)
+        latest: alerts.slice(0, 25).map(({ events: _events, ...alert }) => alert)
       }
     };
   });
