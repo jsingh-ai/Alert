@@ -219,3 +219,8 @@
 .cfg-switch.on i { transform: translateX(20px); }
 .cfg-switch:disabled { opacity: 0.6; cursor: default; }
 .cfg-switch:focus-visible { outline: 2px solid var(--pg-text); outline-offset: 2px; }
+
+/* A department's Microsoft Teams link */
+.cfg-teams-link { display: grid; gap: 0.6rem; padding: 0.25rem 1.25rem 1rem; }
+.cfg-teams-link small { color: var(--pg-muted); }
+.cfg-teams-link .cfg-inline { flex-wrap: wrap; }

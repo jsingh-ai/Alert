@@ -793,6 +793,14 @@ function DepartmentsSection({ data }: { data: any }) {
   const departmentActive = useSave((item: any) => patchJson(`/api/admin/departments/${item.id}`, { active: !item.active }));
   const needDescription = useSave((item: any) => patchJson(`/api/admin/departments/${item.id}`, { requireResolveNote: !item.requireResolveNote }));
   const departmentDelete = useSave((item: any) => deleteJson(`/api/admin/departments/${item.id}`));
+  // Microsoft Teams: on/off per department, and the department's own flow link (never shown again once saved)
+  const [teamsLink, setTeamsLink] = useState("");
+  const [teamsTested, setTeamsTested] = useState(false);
+  useEffect(() => { setTeamsLink(""); setTeamsTested(false); }, [selected?.id]);
+  const teamsToggle = useSave((item: any) => patchJson(`/api/admin/departments/${item.id}`, { teamsEnabled: !item.teamsEnabled }));
+  const teamsSaveLink = useSave(() => putJson(`/api/admin/departments/${selected?.id}/teams-link`, { webhookUrl: teamsLink.trim() }));
+  const teamsRemoveLink = useSave((item: any) => deleteJson(`/api/admin/departments/${item.id}/teams-link`));
+  const teamsTest = useMutation({ mutationFn: () => postJson(`/api/admin/departments/${selected?.id}/teams-test`, {}), onMutate: () => setTeamsTested(false), onSuccess: () => setTeamsTested(true) });
   const addReason = useSave(() => postJson("/api/admin/issue-types", { name: reason.name.trim(), departmentId: selected?.id, defaultPriority: reason.defaultPriority }));
   const reasonActive = useSave((item: any) => patchJson(`/api/admin/issue-types/${item.id}`, { active: !item.active }));
   const reasonDelete = useSave((item: any) => deleteJson(`/api/admin/issue-types/${item.id}`));
@@ -841,6 +849,37 @@ function DepartmentsSection({ data }: { data: any }) {
               disabled={needDescription.isPending}
             ><i /></button>
           </div>
+          <div className="cfg-setting">
+            <span className="cfg-setting-text">
+              <strong id="teams-label">Send updates to Microsoft Teams</strong>
+              <small>When on, a {selected.name} call posts to its Teams channel when it is made, accepted and resolved.</small>
+            </span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={Boolean(selected.teamsEnabled)}
+              aria-labelledby="teams-label"
+              className={`cfg-switch ${selected.teamsEnabled ? "on" : ""}`}
+              onClick={() => teamsToggle.mutate(selected)}
+              disabled={teamsToggle.isPending}
+            ><i /></button>
+          </div>
+          {selected.teamsEnabled && (
+            <div className="cfg-teams-link">
+              <small>
+                {selected.teamsLinkSet
+                  ? `This team has its own channel link saved (${selected.teamsLinkHost}). Paste a new link to replace it.`
+                  : "No link saved for this team. It uses the server's default link, if one is set. Paste the flow's link to give it its own channel."}
+              </small>
+              <form className="cfg-inline" onSubmit={(event) => { event.preventDefault(); if (teamsLink.trim()) teamsSaveLink.mutate(undefined, { onSuccess: () => setTeamsLink("") }); }}>
+                <input className="cfg-input" type="password" autoComplete="off" value={teamsLink} onChange={(event) => setTeamsLink(event.target.value)} placeholder="Paste the flow's HTTP POST URL" aria-label="Teams flow link" />
+                <button type="submit" className="cfg-btn" disabled={!teamsLink.trim() || teamsSaveLink.isPending}>{teamsSaveLink.isPending ? "Saving…" : "Save link"}</button>
+                {selected.teamsLinkSet && <button type="button" className="cfg-btn" onClick={() => teamsRemoveLink.mutate(selected)} disabled={teamsRemoveLink.isPending}>Remove link</button>}
+                <button type="button" className="cfg-btn" onClick={() => teamsTest.mutate()} disabled={teamsTest.isPending}>{teamsTest.isPending ? "Sending…" : "Send test message"}</button>
+              </form>
+              {teamsTested && <small role="status">Test message sent. Check the channel for it.</small>}
+            </div>
+          )}
           <ul className="cfg-list">
             {listed.map((item) => (
               <li key={item.id} className={`cfg-row ${item.active ? "" : "inactive"}`}>
@@ -858,7 +897,7 @@ function DepartmentsSection({ data }: { data: any }) {
             </select>
             <button type="submit" className="cfg-btn" disabled={!reason.name.trim() || addReason.isPending}>Add reason</button>
           </form>
-          <Problem error={addReason.error || needDescription.error || departmentActive.error || departmentDelete.error || reasonActive.error || reasonDelete.error} />
+          <Problem error={addReason.error || needDescription.error || teamsToggle.error || teamsSaveLink.error || teamsRemoveLink.error || teamsTest.error || departmentActive.error || departmentDelete.error || reasonActive.error || reasonDelete.error} />
         </Card>
       ) : (
         <section className="cfg-card cfg-hint"><WrenchIcon /><p><strong>Add a department to start.</strong><span>Maintenance, Quality, Supervisor…</span></p></section>

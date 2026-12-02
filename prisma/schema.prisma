@@ -211,6 +211,8 @@ model Department {
   color     String   @default("#2563eb")
   active    Boolean  @default(true)
   requireResolveNote Boolean @default(false) @map("require_resolve_note")
+  // Post this department's call updates to Microsoft Teams (its link is in DepartmentTeamsLink)
+  teamsEnabled Boolean @default(false) @map("teams_enabled")
   sortOrder Int      @default(0) @map("sort_order")
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -221,6 +223,7 @@ model Department {
   alerts          AndonAlert[]
   pagerDevices    PagerDevice[]
   communicationChannels CommunicationChannel[]
+  teamsLink       DepartmentTeamsLink?
 
   @@unique([companyId, name])
   @@index([companyId, active])
@@ -551,4 +554,17 @@ model PushSubscription {
 
   @@index([companyId, userId])
   @@map("push_subscriptions")
+}
+
+/// The Teams flow link one department's updates are posted to. A secret: kept apart from Department so no
+/// route that returns departments can ever send it to the browser.
+model DepartmentTeamsLink {
+  departmentId String   @id @map("department_id")
+  webhookUrl   String   @map("webhook_url")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  department Department @relation(fields: [departmentId], references: [id], onDelete: Cascade)
+
+  @@map("department_teams_links")
 }

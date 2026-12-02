@@ -115,6 +115,12 @@ async function getCatalog(): Promise<Catalog | null> {
   }
 }
 
+/** "Mechanical" or "Electrical" for a Maintenance call (for the Teams messages); null when it isn't one or none was chosen. */
+export async function callTypeLabel(alert: { id: string; companyId: string; department: { name: string } }) {
+  const type = await workTypeOf(alert);
+  return type === "electrical" ? "Electrical" : type === "mechanical" ? "Mechanical" : null;
+}
+
 /** Their machine number: from their catalog by machine name (or code); WORKORDER_MACHINE_IDS {"Press 4":123} and the machine's own external id are the fallback. */
 async function machineNumber(machine: { name: string; code: string; radiusMachineId: string | null }) {
   const catalog = await getCatalog();
