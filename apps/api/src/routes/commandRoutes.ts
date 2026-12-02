@@ -27,6 +27,7 @@ import {
 } from "../services/realtime.js";
 
 import { createdText, triggerPowerAutomate } from "../services/powerAutomateService.js";
+import { workOrderCreated } from "../services/workOrders.js";
 import { notifyNewCall } from "../services/push.js";
 
 
@@ -600,6 +601,8 @@ export async function commandRoutes(app: FastifyInstance) {
         for (const alert of result.createdAlerts) {
           // Phones of the people who respond for this department (sent after the response)
           notifyNewCall({ ...alert, machine });
+          // A Maintenance call with Mechanical or Electrical chosen opens its work order right away
+          if (techLabel && /maint/i.test(alert.department.name)) workOrderCreated(alert.id, techLabel === "Electrical" ? "electrical" : "mechanical");
           try {
             const webhookResult = await triggerPowerAutomate({
               event: "ALERT_CREATED",
