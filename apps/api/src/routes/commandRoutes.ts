@@ -54,7 +54,7 @@ export async function commandRoutes(app: FastifyInstance) {
         commandLabel?: string;
         sharedNote?: string;
         clientRequestId?: string;
-        /** "mechanical" or "electrical", chosen by the operator for a Maintenance call */
+        /** What the operator chose for a Maintenance call: "Mechanical help needed" or "Electrical help needed" */
         tech?: string;
 
         targets?: Array<{
@@ -66,7 +66,9 @@ export async function commandRoutes(app: FastifyInstance) {
 
 
       // Mechanical / Electrical applies to Maintenance calls only
-      const techLabel = body.tech === "electrical" ? "Electrical" : body.tech === "mechanical" ? "Mechanical" : null;
+      // The station sends the sentence it also posts as the note ("Mechanical help needed"), so match the word in it
+      const techText = typeof body.tech === "string" ? body.tech : "";
+      const techLabel = /electric/i.test(techText) ? "Electrical" : /mechanic/i.test(techText) ? "Mechanical" : null;
       const maintenanceType = (departmentName: string) => (/maint/i.test(departmentName) ? techLabel : null);
 
       if (!body.machineId) {
