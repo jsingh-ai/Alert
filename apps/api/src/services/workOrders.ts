@@ -2,9 +2,11 @@
  * Work orders in the maintenance app.
  *
  * Maintenance calls for a mechanical or electrical tech use two requests:
- *   - accepted: POST 1 opens the work order: workType, Created_at, machineId, Start_time, and the worker (the technician
- *     who accepted: their userId and categoryCode, looked up by name in their technician list).
+ *   - created: POST 1 opens the work order as soon as a Maintenance call (with Mechanical or Electrical chosen) is made:
+ *     workType, Created_at, machineId, Start_time (the moment it was made: nobody has accepted yet, so no worker).
  *     The reply holds the folio, kept on the alert.
+ *   - accepted: only a Teams message. (If the order could not be opened when the call was made, it is opened now instead,
+ *     with the technician who accepted as the worker.)
  *   - resolved ("Issue fixed, close call"): POST 2 closes it: folio, the worker (same technician, with workFinishedAt and
  *     workPerformed = their comment), sectionId, finishedAt (when the technician filled it in) and failureReason.
  *
@@ -185,27 +187,43 @@ async function accepterName(alert: { id: string; responderNameText: string | nul
 /* ---------- Pending work orders (so a quick resolve waits for the folio) ---------- */
 
 const opening = new Map<string, Promise<string | null>>();
+/** Dry run saves nothing on the call, so remember which calls were already "opened". */
+const openedInDryRun = new Set<string>();
 
-/** The call was accepted: open the work order. Returns at once; never throws. */
-export function workOrderAccepted(alertId: string) {
+function start(alertId: string, atCreation?: "mechanical" | "electrical") {
+  const job = open(alertId, atCreation).catch((error) => {
+    console.warn("ProcessGuard work order:", error?.message ?? error);
+    return null;
+  });
+  opening.set(alertId, job);
+  void job.finally(() => opening.delete(alertId));
+}
+
+/** A Maintenance call was made with Mechanical or Electrical chosen: open the work order now. Returns at once; never throws. */
+export function workOrderCreated(alertId: string, workType: "mechanical" | "electrical") {
   if (!enabled()) {
     console.log("ProcessGuard work order: skipped, WORKORDER_CREATE_URL is not set (or the service was not restarted after setting it).");
     return;
   }
+  setImmediate(() => start(alertId, workType));
+}
+
+/** The call was accepted. The order is normally open already; if opening it at creation failed, open it now. Never throws. */
+export function workOrderAccepted(alertId: string) {
+  if (!enabled()) return;
   setImmediate(() => {
-    const job = open(alertId).catch((error) => {
-      console.warn("ProcessGuard work order:", error?.message ?? error);
-      return null;
-    });
-    opening.set(alertId, job);
-    void job.finally(() => opening.delete(alertId));
+    if (opening.has(alertId) || openedInDryRun.has(alertId)) return; // opened when the call was made
+    start(alertId);
   });
 }
 
-async function open(alertId: string): Promise<string | null> {
+async function open(alertId: string, atCreation?: "mechanical" | "electrical"): Promise<string | null> {
   const alert = await loadAlert(alertId);
-  if (!alert || alert.externalRef || !alert.acknowledgedAt) return alert?.externalRef ?? null;
-  const workType = await workTypeOf(alert);
+  if (!alert) return null;
+  if (alert.externalRef) return alert.externalRef; // already open in their app
+  if (dryRun() && openedInDryRun.has(alertId)) return "DRY-RUN";
+  if (!atCreation && !alert.acknowledgedAt) return null;
+  const workType = atCreation ?? (await workTypeOf(alert));
   if (!workType) {
     console.log(`ProcessGuard work order: skipped ${alert.machine.name} (${alert.department.name}): not a Maintenance call with Mechanical or Electrical chosen.`);
     return null;
@@ -215,10 +233,15 @@ async function open(alertId: string): Promise<string | null> {
     console.warn(`ProcessGuard work order: no machine number for ${alert.machine.name} (${alert.machine.code}): it is not in their catalog and not in WORKORDER_MACHINE_IDS. Skipped.`);
     return null;
   }
-  const name = await accepterName(alert);
+  // At creation nobody has accepted yet, so there is no worker; the worker goes in with the close request.
+  const name = atCreation ? "" : await accepterName(alert);
   const tech = name ? await findTech(name, workType) : null;
-  console.log(`ProcessGuard work order: ${alert.machine.name} accepted by "${name}"${tech ? ` (technician ${tech.userId}, ${tech.categoryCode})` : ""}${dryRun() ? " (dry run)" : ""}.`);
-  if (!tech) console.warn(`ProcessGuard work order: technician "${name}" was not found in the technician list: the work order is opened without a worker.`);
+  if (atCreation) {
+    console.log(`ProcessGuard work order: opening one for ${alert.machine.name} (${workType}) as the call is made${dryRun() ? " (dry run)" : ""}.`);
+  } else {
+    console.log(`ProcessGuard work order: ${alert.machine.name} accepted by "${name}"${tech ? ` (technician ${tech.userId}, ${tech.categoryCode})` : ""}${dryRun() ? " (dry run)" : ""}; opening it now.`);
+    if (!tech) console.warn(`ProcessGuard work order: technician "${name}" was not found in the technician list: the work order is opened without a worker.`);
+  }
   let reply: Json;
   try {
     reply = await call("open", "CREATE", "POST", env("WORKORDER_CREATE_URL"), {
@@ -226,7 +249,7 @@ async function open(alertId: string): Promise<string | null> {
         workType,
         Created_at: stamp(alert.createdAt),
         machineId,
-        Start_time: stamp(alert.acknowledgedAt),
+        Start_time: stamp(atCreation ? alert.createdAt : alert.acknowledgedAt ?? alert.createdAt),
         ...(tech ? { workers: [{ userId: tech.userId, categoryCode: tech.categoryCode }] } : {})
       }
     });
@@ -236,7 +259,9 @@ async function open(alertId: string): Promise<string | null> {
   }
   const folio: string | null = reply.workOrder?.folio ?? (reply.__dryRun ? "DRY-RUN" : null);
   if (!folio) throw new Error(`open: the reply had no workOrder.folio (${JSON.stringify(reply).slice(0, 200)})`);
-  if (!reply.__dryRun) {
+  if (reply.__dryRun) {
+    openedInDryRun.add(alertId);
+  } else {
     await prisma.andonAlert.update({ where: { id: alertId }, data: { externalRef: folio } });
     console.log(`ProcessGuard work order: opened ${folio} for ${alert.machine.name} (${workType})${tech ? `, assigned to ${name}` : ""}.`);
   }
