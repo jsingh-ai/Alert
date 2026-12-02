@@ -190,7 +190,7 @@ export function OperatorPage() {
 
   const createCall = useMutation({
     mutationFn: async ({ tech, ...payload }: Record<string, unknown> & { tech?: string }) => {
-      const result: any = await postJson("/api/commands", { machineId, ...payload });
+      const result: any = await postJson("/api/commands", { machineId, ...(tech ? { tech } : {}), ...payload });
       // Which team Maintenance should send goes out as a message on the new call (the responders get a notification)
       const maintenance = (result?.data?.createdAlerts ?? []).find((created: any) => isMaintenance(created?.department?.name));
       if (tech && maintenance?.id) await postTechNeeded(maintenance.id, tech);

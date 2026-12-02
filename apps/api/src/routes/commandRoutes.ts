@@ -54,6 +54,8 @@ export async function commandRoutes(app: FastifyInstance) {
         commandLabel?: string;
         sharedNote?: string;
         clientRequestId?: string;
+        /** "mechanical" or "electrical", chosen by the operator for a Maintenance call */
+        tech?: string;
 
         targets?: Array<{
           departmentId?: string;
@@ -62,6 +64,10 @@ export async function commandRoutes(app: FastifyInstance) {
         }>;
       };
 
+
+      // Mechanical / Electrical applies to Maintenance calls only
+      const techLabel = body.tech === "electrical" ? "Electrical" : body.tech === "mechanical" ? "Mechanical" : null;
+      const maintenanceType = (departmentName: string) => (/maint/i.test(departmentName) ? techLabel : null);
 
       if (!body.machineId) {
         return reply.code(400).send({
@@ -595,8 +601,10 @@ export async function commandRoutes(app: FastifyInstance) {
           try {
             const webhookResult = await triggerPowerAutomate({
               event: "ALERT_CREATED",
-              // Ready to post: "Maintenance Alert - Press 5"
-              text: createdText(alert.department.name, machine.name),
+              departmentId: alert.departmentId,
+              // Ready to post: "Press 5 Alert Created (Mechanical)"
+              text: createdText(machine.name, maintenanceType(alert.department.name)),
+              workType: maintenanceType(alert.department.name),
               alertId: alert.id,
               departmentName: alert.department.name,
               machineName: machine.name,

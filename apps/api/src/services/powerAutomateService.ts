@@ -1,4 +1,5 @@
 import { config } from "../config.js";
+import { prisma } from "../db.js";
 
 type DepartmentWebhookKey = keyof typeof config.powerAutomateWebhookUrls;
 
@@ -13,19 +14,60 @@ function departmentWebhookKey(payload: unknown): DepartmentWebhookKey | null {
   return null;
 }
 
+/** Teams flow links are Microsoft addresses only: the server never posts to an address someone made up. */
+const FLOW_HOSTS = ["powerplatform.com", "logic.azure.com", "office.com", "microsoft.com"];
+export function isTeamsFlowUrl(value: string) {
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && FLOW_HOSTS.some((host) => url.hostname === host || url.hostname.endsWith(`.${host}`));
+  } catch {
+    return false;
+  }
+}
+export function flowHost(value: string) {
+  try {
+    return new URL(value).hostname;
+  } catch {
+    return "";
+  }
+}
+
+/** The link .env gives a department (its own line, else the default). */
+function envLinkFor(departmentName: string) {
+  const key = departmentWebhookKey({ departmentName });
+  return (key ? config.powerAutomateWebhookUrls[key] : "") || config.powerAutomateWebhookUrl;
+}
+
+/** Whether a department posts to Teams and where: its own link (Admin), else the one in .env. */
+export async function teamsTargetFor(departmentId: string) {
+  const row = await prisma.department.findUnique({
+    where: { id: departmentId },
+    select: { name: true, teamsEnabled: true, teamsLink: { select: { webhookUrl: true } } }
+  });
+  if (!row) return null;
+  const own = row.teamsLink?.webhookUrl ?? "";
+  return { name: row.name, enabled: row.teamsEnabled, url: own || envLinkFor(row.name), ownLink: Boolean(own) };
+}
+
 export async function triggerPowerAutomate(payload: unknown) {
-  const webhookKey = departmentWebhookKey(payload);
-  const webhookUrl =
-    (webhookKey ? config.powerAutomateWebhookUrls[webhookKey] : "") ||
-    config.powerAutomateWebhookUrl;
+  const info = (payload && typeof payload === "object" ? payload : {}) as { departmentId?: unknown; departmentName?: unknown };
+  const departmentId = typeof info.departmentId === "string" ? info.departmentId : "";
+  const target = departmentId ? await teamsTargetFor(departmentId) : null;
+
+  // Teams is switched on or off per department in Admin. A payload with no known department keeps the old behaviour.
+  if (target && !target.enabled) {
+    console.log(`[PowerAutomate] Not sent: Teams updates are off for ${target.name}.`);
+    return { status: 0, statusText: "not sent", body: "", skipped: true };
+  }
+  const webhookUrl = target ? target.url : envLinkFor(String(info.departmentName ?? ""));
+  const label = target ? `${target.name} (${target.ownLink ? "its own link" : "the server's link"})` : "default";
 
   if (!webhookUrl) {
-    throw new Error(
-      `${webhookKey ? `POWER_AUTOMATE_${webhookKey.toUpperCase()}_WEBHOOK_URL` : "POWER_AUTOMATE_WEBHOOK_URL"} is not configured.`
-    );
+    console.warn(`[PowerAutomate] Not sent: no Teams link is set for ${target?.name ?? "this department"}. Add one in Admin, or set POWER_AUTOMATE_WEBHOOK_URL.`);
+    return { status: 0, statusText: "not sent", body: "", skipped: true };
   }
 
-  console.log(`[PowerAutomate] Sending ${webhookKey ?? "default"} webhook...`);
+  console.log(`[PowerAutomate] Sending to ${label}...`);
 
   const response = await fetch(webhookUrl, {
     method: "POST",
@@ -57,19 +99,48 @@ export async function triggerPowerAutomate(payload: unknown) {
   return {
     status: response.status,
     statusText: response.statusText,
-    body: responseText
+    body: responseText,
+    skipped: false
   };
+}
+
+/** A test post to one department's link, so a new link can be checked from Admin. Throws with the reason. */
+export async function sendTeamsTest(url: string, departmentName: string) {
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({
+        event: "TEST",
+        departmentName,
+        machineName: "Test",
+        text: "Test Alert - this is a test message from ProcessGuard"
+      }),
+      redirect: "manual",
+      signal: AbortSignal.timeout(10_000)
+    });
+  } catch (error: any) {
+    const why = error?.cause?.code || error?.cause?.message || error?.message || "no answer";
+    throw new Error(`couldn't reach Teams (${why})`);
+  }
+  if (!response.ok) {
+    const detail = (await response.text().catch(() => "")).slice(0, 200);
+    throw new Error(`Teams answered ${response.status} ${response.statusText}${detail ? `: ${detail}` : ""}`);
+  }
 }
 
 export async function triggerAlertAcknowledged(input: {
   alertId: string;
   commandId: string | null;
+  departmentId: string;
   departmentName: string;
   machineName: string;
   machineCode: string | null;
   issueName: string;
   priority: string;
   responderName: string;
+  workType?: string | null;
   acknowledgedAt: Date;
   acknowledgeSeconds: number;
   source: "WEB" | "PAGER";
@@ -82,6 +153,7 @@ export async function triggerAlertAcknowledged(input: {
     event: "ALERT_ACKNOWLEDGED",
     alertId: input.alertId,
     commandId: input.commandId,
+    departmentId: input.departmentId,
     departmentName: input.departmentName,
     machineName: input.machineName,
     machineCode: input.machineCode,
@@ -90,22 +162,31 @@ export async function triggerAlertAcknowledged(input: {
     source: input.source,
     message: `${input.departmentName} alert accepted on ${machineLabel}.`,
     responderName: input.responderName,
-    // Ready to post: "Maintenance Alert - Press 5 Acknowledged by Ali Taha"
-    text: `${input.departmentName} Alert - ${input.machineName} Acknowledged by ${input.responderName}`
+    workType: input.workType ?? null,
+    // Ready to post: "Press 5 Alert acknowledged by Ali Taha (Mechanical)"
+    text: `${esc(input.machineName)} Alert acknowledged by ${esc(input.responderName)}${typeSuffix(input.workType)}`
   });
 }
 
-/** Text for a new call: "Maintenance Alert - Press 5". */
-export const createdText = (departmentName: string, machineName: string) => `${departmentName} Alert - ${machineName}`;
+/** The flow posts `text` as HTML (it has a line break in it), so what people typed is made safe first. */
+const esc = (value: string) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-/** A call was resolved: "Maintenance Alert - Press 5 Resolved. Technician Comment: <what they wrote>". */
+/** " (Mechanical)" / " (Electrical)" for a Maintenance call, nothing for any other call. */
+const typeSuffix = (workType?: string | null) => (workType ? ` (${esc(workType)})` : "");
+
+/** Text for a new call: "Press 5 Alert Created (Mechanical)". */
+export const createdText = (machineName: string, workType?: string | null) => `${esc(machineName)} Alert Created${typeSuffix(workType)}`;
+
+/** A call was resolved: "Press 5 Alert Resolved", then on the next line "technician comment : <what they wrote>". */
 export async function triggerAlertResolved(input: {
   alertId: string;
   commandId: string | null;
+  departmentId: string;
   departmentName: string;
   machineName: string;
   machineCode: string | null;
   responderName: string | null;
+  workType?: string | null;
   comment: string | null;
   resolvedAt: Date;
   source: "WEB" | "PAGER";
@@ -115,15 +196,17 @@ export async function triggerAlertResolved(input: {
     event: "ALERT_RESOLVED",
     alertId: input.alertId,
     commandId: input.commandId,
+    departmentId: input.departmentId,
     departmentName: input.departmentName,
     machineName: input.machineName,
     machineCode: input.machineCode,
     responderName: input.responderName,
+    workType: input.workType ?? null,
     comment: comment || null,
     resolvedAt: input.resolvedAt.toISOString(),
     source: input.source,
     message: comment || null,
-    text: `${input.departmentName} Alert - ${input.machineName} Resolved.${comment ? ` Technician Comment: ${comment}` : ""}`
+    text: `${esc(input.machineName)} Alert Resolved${typeSuffix(input.workType)}${comment ? `<br>technician comment : ${esc(comment)}` : ""}`
   });
 }
 

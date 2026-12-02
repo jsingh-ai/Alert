@@ -6,7 +6,7 @@ import { createAlertSystemMessages, serializeMessage } from "../services/communi
 import { ACTIVE_ALERT_STATUSES } from "../services/permissions.js";
 import { sendAlertResolved, triggerAlertAcknowledged } from "../services/powerAutomateService.js";
 import { notifyAccepted } from "../services/push.js";
-import { workOrderAccepted, workOrderResolved } from "../services/workOrders.js";
+import { callTypeLabel, workOrderAccepted, workOrderResolved } from "../services/workOrders.js";
 import { emitChannel, emitCompany } from "../services/realtime.js";
 import { sha256 } from "../utils/crypto.js";
 
@@ -122,8 +122,10 @@ export async function pagerRoutes(app: FastifyInstance) {
         ));
         try {
           const webhookResult = await triggerAlertAcknowledged({
+            workType: await callTypeLabel(updated),
             alertId: updated.id,
             commandId: updated.commandId,
+            departmentId: updated.departmentId,
             departmentName: updated.department.name,
             machineName: updated.machine.name,
             machineCode: updated.machine.code ?? null,
@@ -148,8 +150,10 @@ export async function pagerRoutes(app: FastifyInstance) {
 
       if (action === "resolve") {
         sendAlertResolved({
+          workType: await callTypeLabel(updated),
           alertId: updated.id,
           commandId: updated.commandId,
+          departmentId: updated.departmentId,
           departmentName: updated.department.name,
           machineName: updated.machine.name,
           machineCode: updated.machine.code ?? null,

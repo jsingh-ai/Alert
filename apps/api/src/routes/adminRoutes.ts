@@ -3,6 +3,7 @@ import { performance } from "node:perf_hooks";
 import bcrypt from "bcryptjs";
 import { config } from "../config.js";
 import { prisma } from "../db.js";
+import { flowHost, isTeamsFlowUrl, sendTeamsTest, teamsTargetFor } from "../services/powerAutomateService.js";
 import { generatePagerToken, sha256, tokenFingerprint } from "../utils/crypto.js";
 import { ACTIVE_ALERT_STATUSES } from "../services/permissions.js";
 import { getQuickLoginProfiles, normalizeQuickLoginProfiles, QUICK_LOGIN_PROFILES, setQuickLoginProfiles } from "../services/quickLoginService.js";
@@ -168,6 +169,9 @@ export async function adminRoutes(app: FastifyInstance) {
       prisma.pagerDevice.findMany({ where: { companyId }, include: { department: true }, orderBy: { name: "asc" } }),
       getQuickLoginProfiles(companyId)
     ]);
+    // Which departments have their own Teams link. Only that fact (and the host) goes to the browser, never the link.
+    const teamsLinks = await prisma.departmentTeamsLink.findMany({ where: { department: { companyId } }, select: { departmentId: true, webhookUrl: true } });
+    const teamsLinkOf = new Map(teamsLinks.map((link) => [link.departmentId, link.webhookUrl]));
     const reminders = await reminderSettingsByUser(companyId);
     const canMute = await canMuteByUser(companyId);
     const scopedUsers = users.map(({ passwordHash: _hash, ...user }) => ({
@@ -179,7 +183,15 @@ export async function adminRoutes(app: FastifyInstance) {
       // May this person switch their own call notifications off
       canMuteNotifications: !isQuickLoginUsername(user.username) && canMute.has(user.id)
     }));
-    return { success: true, data: { machineGroups, machines, departments, issueTypes, commandTemplates, users: scopedUsers, pagerDevices, quickLoginProfiles } };
+    return {
+      success: true,
+      data: {
+        machineGroups,
+        machines,
+        departments: departments.map((department) => ({ ...department, teamsLinkSet: teamsLinkOf.has(department.id), teamsLinkHost: flowHost(teamsLinkOf.get(department.id) ?? "") })),
+        issueTypes, commandTemplates, users: scopedUsers, pagerDevices, quickLoginProfiles
+      }
+    };
   });
 
   app.put("/api/admin/quick-login", adminWriteOptions, async (request, reply) => {
@@ -364,19 +376,61 @@ export async function adminRoutes(app: FastifyInstance) {
   });
 
   app.patch("/api/admin/departments/:id", adminWriteOptions, async (request, reply) => {
-    const body = request.body as { name?: string; color?: string; active?: boolean; sortOrder?: number; requireResolveNote?: boolean };
+    const body = request.body as { name?: string; color?: string; active?: boolean; sortOrder?: number; requireResolveNote?: boolean; teamsEnabled?: boolean };
     const params = request.params as { id: string };
     const active = optionalBoolean(body.active);
     const requireResolveNote = optionalBoolean(body.requireResolveNote);
+    const teamsEnabled = optionalBoolean(body.teamsEnabled);
+    if (teamsEnabled === null) return reply.code(400).send({ success: false, error: "The Teams setting must be on or off." });
     const sortOrder = optionalSortOrder(body.sortOrder);
     if (active === null) return reply.code(400).send({ success: false, error: "Active must be true or false." });
     if (requireResolveNote === null) return reply.code(400).send({ success: false, error: "The description setting must be on or off." });
     if (sortOrder === null) return reply.code(400).send({ success: false, error: "Sort order must be a whole number." });
-    const data = { name: optionalString(body.name), color: optionalString(body.color), active, sortOrder, requireResolveNote };
+    const data = { name: optionalString(body.name), color: optionalString(body.color), active, sortOrder, requireResolveNote, teamsEnabled };
     if (Object.values(data).every((value) => value === undefined)) return reply.code(400).send({ success: false, error: "No changes provided." });
     const item = await updateOwned(reply, prisma.department, request.session.companyId, params.id, data);
     changed(request.session.companyId);
     return { success: true, data: item };
+  });
+
+  /* ---------- A department's Microsoft Teams link (a secret: set, replace, remove, test; never read back) ---------- */
+
+  app.put("/api/admin/departments/:id/teams-link", adminWriteOptions, async (request, reply) => {
+    const companyId = request.session.companyId;
+    const { id } = request.params as { id: string };
+    const url = cleanString((request.body as { webhookUrl?: unknown } | undefined)?.webhookUrl);
+    if (!isTeamsFlowUrl(url)) {
+      return reply.code(400).send({ success: false, error: "That isn't a Teams flow link. Paste the \"HTTP POST URL\" from the flow's trigger: it starts with https:// and is a Microsoft address." });
+    }
+    const department = await prisma.department.findFirst({ where: { id, companyId }, select: { id: true } });
+    if (!department) return reply.code(404).send({ success: false, error: "Department not found." });
+    await prisma.departmentTeamsLink.upsert({ where: { departmentId: id }, update: { webhookUrl: url }, create: { departmentId: id, webhookUrl: url } });
+    changed(companyId);
+    return { success: true, data: { departmentId: id, teamsLinkSet: true, teamsLinkHost: flowHost(url) } };
+  });
+
+  app.delete("/api/admin/departments/:id/teams-link", adminWriteOptions, async (request, reply) => {
+    const companyId = request.session.companyId;
+    const { id } = request.params as { id: string };
+    await prisma.departmentTeamsLink.deleteMany({ where: { departmentId: id, department: { companyId } } });
+    changed(companyId);
+    return { success: true };
+  });
+
+  app.post("/api/admin/departments/:id/teams-test", adminWriteOptions, async (request, reply) => {
+    const companyId = request.session.companyId;
+    const { id } = request.params as { id: string };
+    const owned = await prisma.department.findFirst({ where: { id, companyId }, select: { id: true } });
+    const target = owned ? await teamsTargetFor(id) : null;
+    if (!target) return reply.code(404).send({ success: false, error: "Department not found." });
+    if (!target.url) return reply.code(400).send({ success: false, error: "No link is set for this department yet. Paste the flow's link above and save it first." });
+    try {
+      await sendTeamsTest(target.url, target.name);
+    } catch (error: any) {
+      request.log.warn({ reason: error?.message }, "Teams test message failed");
+      return reply.code(502).send({ success: false, error: `Teams didn't accept the test message (${error?.message ?? "no answer"}). Check the flow is turned on and that its trigger allows anyone to call it.` });
+    }
+    return { success: true };
   });
 
   app.delete("/api/admin/departments/:id", adminWriteOptions, async (request, reply) => {

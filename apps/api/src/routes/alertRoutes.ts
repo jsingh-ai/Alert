@@ -6,7 +6,7 @@ import { createAlertSystemMessages, createCommunicationMessage, ensureMachineCom
 import { ACTIVE_ALERT_STATUSES, canActAsResponder, canSeeDepartment, canUseMachine, machineWhereForContext, scopedDepartmentIds } from "../services/permissions.js";
 import { sendAlertResolved, triggerAlertAcknowledged } from "../services/powerAutomateService.js";
 import { notifyAccepted, notifyCancelled, notifyMessage } from "../services/push.js";
-import { checkWorkOrderAnswers, saveWorkOrderAnswers, workOrderAccepted, workOrderOptions, workOrderResolved, type WorkOrderAnswers } from "../services/workOrders.js";
+import { callTypeLabel, checkWorkOrderAnswers, saveWorkOrderAnswers, workOrderAccepted, workOrderOptions, workOrderResolved, type WorkOrderAnswers } from "../services/workOrders.js";
 import { emitChannel, emitCompany } from "../services/realtime.js";
 
 function cleanString(value: unknown) {
@@ -242,8 +242,10 @@ export async function alertRoutes(app: FastifyInstance) {
         ));
         try {
           const webhookResult = await triggerAlertAcknowledged({
+            workType: await callTypeLabel(updated),
             alertId: updated.id,
             commandId: updated.commandId,
+            departmentId: updated.departmentId,
             departmentName: updated.department.name,
             machineName: updated.machine.name,
             machineCode: updated.machine.code ?? null,
@@ -268,8 +270,10 @@ export async function alertRoutes(app: FastifyInstance) {
 
       if (action === "resolve") {
         sendAlertResolved({
+          workType: await callTypeLabel(updated),
           alertId: updated.id,
           commandId: updated.commandId,
+          departmentId: updated.departmentId,
           departmentName: updated.department.name,
           machineName: updated.machine.name,
           machineCode: updated.machine.code ?? null,
