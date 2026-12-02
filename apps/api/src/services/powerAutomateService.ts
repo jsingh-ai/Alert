@@ -140,7 +140,6 @@ export async function triggerAlertAcknowledged(input: {
   issueName: string;
   priority: string;
   responderName: string;
-  workType?: string | null;
   acknowledgedAt: Date;
   acknowledgeSeconds: number;
   source: "WEB" | "PAGER";
@@ -162,9 +161,8 @@ export async function triggerAlertAcknowledged(input: {
     source: input.source,
     message: `${input.departmentName} alert accepted on ${machineLabel}.`,
     responderName: input.responderName,
-    workType: input.workType ?? null,
-    // Ready to post: "Press 5 Alert acknowledged by Ali Taha (Mechanical)"
-    text: `${esc(input.machineName)} Alert acknowledged by ${esc(input.responderName)}${typeSuffix(input.workType)}`
+    // Ready to post: "Press 5 Alert acknowledged by Ali Taha"
+    text: `${esc(input.machineName)} Alert acknowledged by ${esc(input.responderName)}`
   });
 }
 

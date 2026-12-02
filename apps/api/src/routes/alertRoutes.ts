@@ -242,7 +242,6 @@ export async function alertRoutes(app: FastifyInstance) {
         ));
         try {
           const webhookResult = await triggerAlertAcknowledged({
-            workType: await callTypeLabel(updated),
             alertId: updated.id,
             commandId: updated.commandId,
             departmentId: updated.departmentId,

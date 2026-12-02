@@ -122,7 +122,6 @@ export async function pagerRoutes(app: FastifyInstance) {
         ));
         try {
           const webhookResult = await triggerAlertAcknowledged({
-            workType: await callTypeLabel(updated),
             alertId: updated.id,
             commandId: updated.commandId,
             departmentId: updated.departmentId,
