@@ -4,6 +4,7 @@ import bcrypt from "bcryptjs";
 import { config } from "../config.js";
 import { prisma } from "../db.js";
 import { flowHost, isTeamsFlowUrl, sendTeamsTest, teamsTargetFor } from "../services/powerAutomateService.js";
+import { setWorkOrdersOn, workOrderStatus } from "../services/workOrders.js";
 import { generatePagerToken, sha256, tokenFingerprint } from "../utils/crypto.js";
 import { ACTIVE_ALERT_STATUSES } from "../services/permissions.js";
 import { getQuickLoginProfiles, normalizeQuickLoginProfiles, QUICK_LOGIN_PROFILES, setQuickLoginProfiles } from "../services/quickLoginService.js";
@@ -206,6 +207,25 @@ export async function adminRoutes(app: FastifyInstance) {
     await setQuickLoginProfiles(request.session.companyId, profiles);
     changed(request.session.companyId);
     return { success: true, data: { availableProfiles: QUICK_LOGIN_PROFILES, enabledProfiles: profiles } };
+  });
+
+  /* ---------- The work-order connection switch ---------- */
+
+  app.get("/api/admin/work-orders", { preHandler: app.requireAdmin }, async (request) => {
+    return { success: true, data: await workOrderStatus(request.session.companyId) };
+  });
+
+  app.put("/api/admin/work-orders", adminWriteOptions, async (request, reply) => {
+    const companyId = request.session.companyId;
+    const enabled = optionalBoolean((request.body as { enabled?: unknown } | undefined)?.enabled);
+    if (typeof enabled !== "boolean") return reply.code(400).send({ success: false, error: "The setting must be on or off." });
+    const before = await workOrderStatus(companyId);
+    if (enabled && !before.canTurnOn) {
+      return reply.code(400).send({ success: false, error: "The open and close addresses and keys are not set on the server yet. Add them to the server settings first." });
+    }
+    await setWorkOrdersOn(companyId, enabled);
+    request.log.info({ companyId, enabled }, "work-order connection switched");
+    return { success: true, data: await workOrderStatus(companyId) };
   });
 
   app.get("/api/admin/status", { preHandler: app.requireAdmin }, async (request, reply) => {

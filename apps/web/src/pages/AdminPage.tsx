@@ -986,6 +986,50 @@ function formatDuration(seconds: number) {
   return days ? `${days}d ${hours}h` : hours ? `${hours}h ${minutes}m` : `${minutes}m`;
 }
 
+/** The switch for the whole connection to the work-order system. Off, nothing is opened or closed there; the screens work the same. */
+function WorkOrderConnection() {
+  const queryClient = useQueryClient();
+  const query = useQuery({ queryKey: ["admin-work-orders"], queryFn: () => api<any>("/api/admin/work-orders") });
+  const set = useMutation({
+    mutationFn: (enabled: boolean) => putJson("/api/admin/work-orders", { enabled }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["admin-work-orders"] })
+  });
+  const data = query.data?.data;
+  return (
+    <Card title="Work-order system" meta={data ? (data.enabled ? "Connected" : "Turned off") : query.isError ? "Unavailable." : "Loading…"}>
+      {data && (
+        <>
+          <div className="cfg-setting">
+            <span className="cfg-setting-text">
+              <strong id="work-orders-label">Send work orders to the work-order system</strong>
+              <small>When on, a Maintenance call opens a work order when it is made and closes it when it is resolved. When off, nothing is opened or closed there. Everything else works the same, including the Section and Failure type.</small>
+            </span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={Boolean(data.enabled)}
+              aria-labelledby="work-orders-label"
+              className={`cfg-switch ${data.enabled ? "on" : ""}`}
+              onClick={() => set.mutate(!data.enabled)}
+              disabled={set.isPending || (!data.enabled && !data.canTurnOn)}
+            ><i /></button>
+          </div>
+          {data.dryRun && <p className="cfg-hint-line">Test mode is on in the server settings: requests are written to the log and not sent.</p>}
+          <ul className="cfg-list">
+            {data.setup.map((item: any) => (
+              <li key={item.label} className="cfg-row">
+                <span className="cfg-row-main"><strong>{item.label}</strong>{!item.ok && <small>Missing in the server settings: {item.missing.join(", ")}</small>}</span>
+                <span className={`cfg-badge ${item.ok ? "on" : "warn"}`}>{item.ok ? "Set" : "Missing"}</span>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      <Problem error={set.error} />
+    </Card>
+  );
+}
+
 function StatusSection() {
   const status = useQuery({ queryKey: ["admin-status"], queryFn: () => api<any>("/api/admin/status"), refetchInterval: 30_000 });
   const data = status.data?.data;
@@ -1011,6 +1055,7 @@ function StatusSection() {
           </div>
         )}
       </Card>
+      <WorkOrderConnection />
       {data && (
         <Card title="Pagers" meta={`${pagers.filter((p) => p.status === "online").length} of ${pagers.length} online`}>
           <ul className="cfg-list">

@@ -277,6 +277,8 @@ model AndonAlert {
   woSectionName        String?   @map("wo_section_name")
   woFailureReason      String?   @map("wo_failure_reason")
   woFailureName        String?   @map("wo_failure_name")
+  // Made while the work-order connection was off in Admin: no work order is ever opened or closed for it
+  woSkipped            Boolean   @default(false) @map("wo_skipped")
   createdAt            DateTime @default(now()) @map("created_at")
   acknowledgedAt       DateTime? @map("acknowledged_at")
   arrivedAt            DateTime? @map("arrived_at")
