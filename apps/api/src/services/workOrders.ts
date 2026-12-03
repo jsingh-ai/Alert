@@ -13,6 +13,8 @@
  * Their catalog (WORKORDER_CATALOG_URL) gives the machine numbers and the Section / Failure type choices the technician
  * picks when closing a call. WORKORDER_MACHINE_IDS is only a fallback for when the catalog can't be read.
  *
+ * Admin has a switch for the whole connection (OFF until someone turns it on). While it is off, nothing is opened or
+ * closed in their app; the screen, the Section / Failure type choices and the Teams messages work the same.
  * Everything is set in .env (see WORKORDER_* in .env.example). With WORKORDER_DRY_RUN=1 nothing is sent:
  * each request is written to the log instead, so it can be checked before going live.
  *
@@ -40,6 +42,46 @@ function headers(request: Request) {
   const name = env(`WORKORDER_${request}_AUTH_HEADER`) || env("WORKORDER_AUTH_HEADER") || "Authorization";
   if (key) out[name] = key;
   return out;
+}
+
+/* ---------- The Admin switch ---------- */
+
+const SWITCH_KEY = "work_order_connection";
+const switchCache = new Map<string, { at: number; on: boolean }>();
+
+/** Whether this company's work-order connection is switched on in Admin. OFF until someone turns it on. Rechecked every 10 seconds. */
+export async function workOrdersOn(companyId: string) {
+  const hit = switchCache.get(companyId);
+  if (hit && Date.now() - hit.at < 10_000) return hit.on;
+  const row = await prisma.companyPreference.findUnique({ where: { companyId_key: { companyId, key: SWITCH_KEY } } });
+  const on = row?.value === true;
+  switchCache.set(companyId, { at: Date.now(), on });
+  return on;
+}
+
+export async function setWorkOrdersOn(companyId: string, on: boolean) {
+  await prisma.companyPreference.upsert({
+    where: { companyId_key: { companyId, key: SWITCH_KEY } },
+    update: { value: on },
+    create: { companyId, key: SWITCH_KEY, value: on }
+  });
+  switchCache.set(companyId, { at: Date.now(), on });
+}
+
+/** What Admin shows: the switch, and which server settings are in place (names only, never the keys). */
+export async function workOrderStatus(companyId: string) {
+  const hasKey = (request: string) => Boolean(env(`WORKORDER_${request}_KEY`) || env("WORKORDER_API_KEY"));
+  const row = (label: string, url: string, request: string) => {
+    const missing = [env(url) ? "" : url, hasKey(request) ? "" : `WORKORDER_${request}_KEY`].filter(Boolean);
+    return { label, ok: missing.length === 0, missing };
+  };
+  const setup = [
+    row("Open requests", "WORKORDER_CREATE_URL", "CREATE"),
+    row("Close requests", "WORKORDER_CLOSE_URL", "CLOSE"),
+    row("Technician list", "WORKORDER_TECH_URL", "TECH"),
+    row("Catalog (the Section and Failure type lists)", "WORKORDER_CATALOG_URL", "CATALOG")
+  ];
+  return { enabled: await workOrdersOn(companyId), dryRun: dryRun(), setup, canTurnOn: setup[0].ok && setup[1].ok };
 }
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -199,21 +241,40 @@ function start(alertId: string, atCreation?: "mechanical" | "electrical") {
   void job.finally(() => opening.delete(alertId));
 }
 
-/** A Maintenance call was made with Mechanical or Electrical chosen: open the work order now. Returns at once; never throws. */
-export function workOrderCreated(alertId: string, workType: "mechanical" | "electrical") {
+/**
+ * A Maintenance call was made. With the connection on and Mechanical or Electrical chosen, open the work order now.
+ * With it off, mark the call so it never gets an order, even if the switch is turned on later. Never throws.
+ */
+export function workOrderCallMade(alertId: string, workType: "mechanical" | "electrical" | null) {
   if (!enabled()) {
     console.log("ProcessGuard work order: skipped, WORKORDER_CREATE_URL is not set (or the service was not restarted after setting it).");
     return;
   }
-  setImmediate(() => start(alertId, workType));
+  setImmediate(() => {
+    (async () => {
+      const alert = await prisma.andonAlert.findUnique({ where: { id: alertId }, select: { companyId: true } });
+      if (!alert) return;
+      if (!(await workOrdersOn(alert.companyId))) {
+        await prisma.andonAlert.update({ where: { id: alertId }, data: { woSkipped: true } });
+        console.log("ProcessGuard work order: no work order for this call: the connection is turned off in Admin.");
+        return;
+      }
+      if (workType) start(alertId, workType);
+    })().catch((error) => console.warn("ProcessGuard work order:", error?.message ?? error));
+  });
 }
 
 /** The call was accepted. The order is normally open already; if opening it at creation failed, open it now. Never throws. */
 export function workOrderAccepted(alertId: string) {
   if (!enabled()) return;
   setImmediate(() => {
-    if (opening.has(alertId) || openedInDryRun.has(alertId)) return; // opened when the call was made
-    start(alertId);
+    (async () => {
+      if (opening.has(alertId) || openedInDryRun.has(alertId)) return; // opened when the call was made
+      const alert = await prisma.andonAlert.findUnique({ where: { id: alertId }, select: { companyId: true, woSkipped: true, externalRef: true } });
+      if (!alert || alert.woSkipped || alert.externalRef) return; // made while the connection was off, or already open
+      if (!(await workOrdersOn(alert.companyId))) return; // off: nothing is opened
+      start(alertId);
+    })().catch((error) => console.warn("ProcessGuard work order:", error?.message ?? error));
   });
 }
 
@@ -303,6 +364,14 @@ async function close(alertId: string, comment: string | null) {
   // Accepted a moment ago: the folio may still be on its way back
   const alert = await loadAlert(alertId);
   if (!alert) return;
+  if (alert.woSkipped) {
+    console.log(`ProcessGuard work order: nothing to close for ${alert.machine.name}: it was made while the connection was turned off.`);
+    return;
+  }
+  if (!(await workOrdersOn(alert.companyId))) {
+    console.log(`ProcessGuard work order: not closed for ${alert.machine.name}: the connection is turned off in Admin.`);
+    return;
+  }
   let folio = (await opening.get(alertId)) ?? alert.externalRef;
   if (!folio && dryRun() && (await workTypeOf(alert))) folio = "DRY-RUN"; // nothing is saved in a dry run
   if (!folio) {
