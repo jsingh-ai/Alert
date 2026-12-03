@@ -224,4 +224,3 @@
 .cfg-teams-link { display: grid; gap: 0.6rem; padding: 0.25rem 1.25rem 1rem; }
 .cfg-teams-link small { color: var(--pg-muted); }
 .cfg-teams-link .cfg-inline { flex-wrap: wrap; }
-.cfg-hint-line { margin: 0; padding: 0 1.25rem 0.75rem; font-size: 0.875rem; color: var(--pg-muted); }
