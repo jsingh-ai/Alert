@@ -379,7 +379,7 @@ function UserEditor({ user, data, onDone, onClose }: { user: any; data: any; onD
     });
   const machines: any[] = data.machines ?? [];
   const { access, missing } = accessFor(draft, machines);
-  const basicsMissing = !draft.displayName.trim() ? "Enter their name." : !draft.username.trim() ? "Enter a username." : isNew && draft.password.length < 8 ? "The password needs at least 8 characters." : !isNew && draft.password && draft.password.length < 8 ? "A new password needs at least 8 characters." : "";
+  const basicsMissing = !draft.displayName.trim() ? "Enter their name." : !draft.username.trim() ? "Enter a username." : isNew && draft.password.length < 5 ? "The password needs at least 5 characters." : !isNew && draft.password && draft.password.length < 5 ? "A new password needs at least 5 characters." : "";
   const blocker = basicsMissing || missing;
 
   const save = useSave(async () => {
@@ -429,7 +429,7 @@ function UserEditor({ user, data, onDone, onClose }: { user: any; data: any; onD
             <Field label="Name"><input className="cfg-input" value={draft.displayName} onChange={(event) => set({ displayName: event.target.value })} placeholder="John Smith" autoComplete="off" /></Field>
             <Field label="Username"><input className="cfg-input" value={draft.username} onChange={(event) => set({ username: event.target.value })} placeholder="jsmith" autoComplete="off" /></Field>
           </div>
-          <Field label={isNew ? "Password" : "New password"} hint={isNew ? "At least 8 characters." : "Leave blank to keep their password."}>
+          <Field label={isNew ? "Password" : "New password"} hint={isNew ? "At least 5 characters." : "Leave blank to keep their password."}>
             <input className="cfg-input" type="password" value={draft.password} onChange={(event) => set({ password: event.target.value })} autoComplete="new-password" />
           </Field>
         </fieldset>
