@@ -1,5 +1,6 @@
 import { config } from "../config.js";
 import { prisma } from "../db.js";
+import { acceptedByName } from "./workOrders.js";
 
 type DepartmentWebhookKey = keyof typeof config.powerAutomateWebhookUrls;
 
@@ -175,7 +176,7 @@ const typeSuffix = (workType?: string | null) => (workType ? ` (${esc(workType)}
 /** Text for a new call: "Press 5 Alert Created (Mechanical)". */
 export const createdText = (machineName: string, workType?: string | null) => `${esc(machineName)} Alert Created${typeSuffix(workType)}`;
 
-/** A call was resolved: "Press 5 Alert Resolved", then on the next line "technician comment : <what they wrote>". */
+/** A call was resolved: "Press 5 Alert Resolved", then on the next line "<technician>'s comment : <what they wrote>". */
 export async function triggerAlertResolved(input: {
   alertId: string;
   commandId: string | null;
@@ -190,6 +191,9 @@ export async function triggerAlertResolved(input: {
   source: "WEB" | "PAGER";
 }) {
   const comment = input.comment?.trim();
+  // "Ali Taha's comment": the technician who accepted the call writes the comment (whoever presses resolve may be a shared login)
+  const name = ((await acceptedByName(input.alertId).catch(() => "")) || input.responderName || "").trim();
+  const commenter = name ? `${esc(name)}'s comment` : "technician comment";
   return triggerPowerAutomate({
     event: "ALERT_RESOLVED",
     alertId: input.alertId,
@@ -204,7 +208,7 @@ export async function triggerAlertResolved(input: {
     resolvedAt: input.resolvedAt.toISOString(),
     source: input.source,
     message: comment || null,
-    text: `${esc(input.machineName)} Alert Resolved${typeSuffix(input.workType)}${comment ? `<br>technician comment : ${esc(comment)}` : ""}`
+    text: `${esc(input.machineName)} Alert Resolved${typeSuffix(input.workType)}${comment ? `<br>${commenter} : ${esc(comment)}` : ""}`
   });
 }
 

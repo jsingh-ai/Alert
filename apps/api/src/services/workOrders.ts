@@ -226,6 +226,12 @@ async function accepterName(alert: { id: string; responderNameText: string | nul
   return event?.actorNameText || alert.responderNameText || "";
 }
 
+/** The technician who accepted this call (for the Teams "<name>'s comment" line). Empty when unknown. */
+export async function acceptedByName(alertId: string) {
+  const alert = await prisma.andonAlert.findUnique({ where: { id: alertId }, select: { id: true, responderNameText: true, acknowledgedByUser: { select: { displayName: true } } } });
+  return alert ? accepterName(alert) : "";
+}
+
 /* ---------- Pending work orders (so a quick resolve waits for the folio) ---------- */
 
 const opening = new Map<string, Promise<string | null>>();

@@ -606,7 +606,7 @@ export async function adminRoutes(app: FastifyInstance) {
     if (reminderSeconds === null) return reply.code(400).send({ success: false, error: "Reminder time must be one of the choices offered." });
     const canMuteNotifications = optionalBoolean(body.canMuteNotifications);
     if (canMuteNotifications === null) return reply.code(400).send({ success: false, error: "Notifications setting must be on or off." });
-    if (body.password.length < 8) return reply.code(400).send({ success: false, error: "Password must be at least 8 characters." });
+    if (body.password.length < 5) return reply.code(400).send({ success: false, error: "Password must be at least 5 characters." });
     // The user and what they cover are saved together, so nobody is ever left half set up
     const access = parseAccess(body.access);
     if (typeof access === "string") return reply.code(400).send({ success: false, error: access });
@@ -658,7 +658,7 @@ export async function adminRoutes(app: FastifyInstance) {
     if (body.username !== undefined && !username) return reply.code(400).send({ success: false, error: "Username is required." });
     if (body.displayName !== undefined && !displayName) return reply.code(400).send({ success: false, error: "Display name is required." });
     if (role === null) return reply.code(400).send({ success: false, error: "Role is invalid." });
-    if (password !== undefined && password.length > 0 && password.length < 8) return reply.code(400).send({ success: false, error: "Password must be at least 8 characters." });
+    if (password !== undefined && password.length > 0 && password.length < 5) return reply.code(400).send({ success: false, error: "Password must be at least 5 characters." });
 
     const userData: any = {};
     if (username !== undefined) userData.username = username;
