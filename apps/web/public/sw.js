@@ -132,7 +132,14 @@ self.addEventListener("push", (event) => {
   }
   const silent = Boolean(data.silent);
   event.waitUntil(
-    self.registration.showNotification(data.title || "ProcessGuard", {
+    (async () => {
+      // One notification per call. Android replaces one with the same tag by itself; iPhones can
+      // stack them instead, so close the earlier ones for this call (reminders, "accepted") first.
+      if (data.tag && self.registration.getNotifications) {
+        const earlier = await self.registration.getNotifications({ tag: data.tag }).catch(() => []);
+        for (const notification of earlier) notification.close();
+      }
+      await self.registration.showNotification(data.title || "ProcessGuard", {
       body: data.body || "",
       // One notification per call: a later update (accepted) replaces it instead of stacking
       tag: data.tag || undefined,
@@ -144,7 +151,8 @@ self.addEventListener("push", (event) => {
       icon: "/icons/icon-192.png",
       timestamp: Date.now(),
       data: { url: data.url || "/" }
-    })
+      });
+    })()
   );
 });
 
