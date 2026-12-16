@@ -7,11 +7,13 @@
  *     The reply holds the folio, kept on the alert.
  *   - accepted: only a Teams message. (If the order could not be opened when the call was made, it is opened now instead,
  *     with the technician who accepted as the worker.)
- *   - resolved ("Issue fixed, close call"): POST 2 closes it: folio, the worker (same technician, with workFinishedAt and
- *     workPerformed = their comment), sectionId, finishedAt (when the technician filled it in) and failureReason.
+ *   - resolved ("Issue fixed, close call"): POST 2 closes it: orderType (the "Failure type" the technician chose), folio,
+ *     the worker (same technician, with workFinishedAt and workPerformed = their comment), sectionId and finishedAt
+ *     (when the technician filled it in).
  *
- * Their catalog (WORKORDER_CATALOG_URL) gives the machine numbers and the Section / Failure type choices the technician
- * picks when closing a call. WORKORDER_MACHINE_IDS is only a fallback for when the catalog can't be read.
+ * Their catalog (WORKORDER_CATALOG_URL) gives the machine numbers and the choices the technician picks when closing a
+ * call: the Failure type (their order types: Corrective, Installation / Modification, Environmental), then the Section,
+ * which depends on the failure type. WORKORDER_MACHINE_IDS is only a fallback for when the catalog can't be read.
  *
  * Admin has a switch for the whole connection (OFF until someone turns it on). While it is off, nothing is opened or
  * closed in their app; the screen, the Section / Failure type choices and the Teams messages work the same.
@@ -130,11 +132,40 @@ async function workTypeOf(alert: { id: string; companyId: string; department: { 
 
 /* ---------- Their catalog: machines, sections, failure types ---------- */
 
+/** A section as one row per machine: the id to send when closing, and the failure types (their order types) it is for. */
+type CatalogSection = { machineId: number; id: number; name: string; orderTypes: string[] };
 type Catalog = {
   machines: Array<{ id: number; name: string }>;
-  sections: Array<{ machineId: number; id: number; name: string }>;
+  sections: CatalogSection[];
   failureTypes: Array<{ value: string; name: string }>;
 };
+
+/** "INSTALLATION_MODIFICATION" -> "Installation / Modification" */
+function orderTypeName(value: string) {
+  return value.split("_").filter(Boolean).map((word) => word.charAt(0) + word.slice(1).toLowerCase()).join(" / ");
+}
+
+/** Their reply: orderTypes ["CORRECTIVE", ...] and sections grouped by name, each with
+ *  machineTypes[{ orderTypes, references[{ sectionId, machineIds }] }]. */
+function readCatalog(reply: Json): Catalog {
+  const failureTypes = (Array.isArray(reply.orderTypes) ? reply.orderTypes : [])
+    .map((item: any) => (typeof item === "string" ? { value: item, name: orderTypeName(item) } : { value: String(item?.value ?? item?.code ?? ""), name: String(item?.name ?? orderTypeName(String(item?.value ?? item?.code ?? ""))) }))
+    .filter((item: { value: string }) => item.value);
+  const sections: CatalogSection[] = [];
+  for (const section of Array.isArray(reply.sections) ? reply.sections : []) {
+    for (const type of Array.isArray(section?.machineTypes) ? section.machineTypes : []) {
+      const orderTypes = (Array.isArray(type?.orderTypes) ? type.orderTypes : []).map(String);
+      for (const reference of Array.isArray(type?.references) ? type.references : []) {
+        const id = Number(reference?.sectionId);
+        if (!Number.isFinite(id)) continue;
+        for (const machineId of Array.isArray(reference?.machineIds) ? reference.machineIds : []) {
+          sections.push({ machineId: Number(machineId), id, name: String(section.name ?? ""), orderTypes });
+        }
+      }
+    }
+  }
+  return { machines: Array.isArray(reply.machines) ? reply.machines : [], sections, failureTypes };
+}
 let catalogCache: { at: number; data: Catalog } | null = null;
 let catalogFailedAt = 0;
 
@@ -148,7 +179,7 @@ async function getCatalog(): Promise<Catalog | null> {
     const response = await fetch(url, { headers: headers("CATALOG"), signal: AbortSignal.timeout(8_000) });
     if (!response.ok) throw new Error(`${response.status}`);
     const reply = (await response.json()) as Json;
-    const data: Catalog = { machines: reply.machines ?? [], sections: reply.sections ?? [], failureTypes: reply.failureTypes ?? [] };
+    const data = readCatalog(reply);
     if (!data.machines.length) throw new Error("the reply had no machines");
     catalogCache = { at: Date.now(), data };
     return data;
@@ -181,11 +212,12 @@ async function machineNumber(machine: { name: string; code: string; radiusMachin
 
 export type WorkOrderOptions = {
   enabled: boolean;
-  sections: Array<{ id: number; name: string }>;
+  /** orderTypes: the failure types this section can be chosen with */
+  sections: Array<{ id: number; name: string; orderTypes: string[] }>;
   failureTypes: Array<{ value: string; name: string }>;
 };
 
-/** The Section and Failure type choices for closing this call. enabled=false when it is not a work-order call, or their catalog can't be read. */
+/** The Failure type and Section choices for closing this call (the sections depend on the failure type). enabled=false when it is not a work-order call, or their catalog can't be read. */
 export async function workOrderOptions(alertId: string): Promise<WorkOrderOptions> {
   const off: WorkOrderOptions = { enabled: false, sections: [], failureTypes: [] };
   if (!enabled() || !env("WORKORDER_CATALOG_URL")) return off;
@@ -194,9 +226,17 @@ export async function workOrderOptions(alertId: string): Promise<WorkOrderOption
   const catalog = await getCatalog();
   const machineId = catalog ? await machineNumber(alert.machine) : null;
   if (!catalog || machineId === null) return off;
-  const sections = catalog.sections.filter((item) => item.machineId === machineId).map(({ id, name }) => ({ id, name }));
-  if (!sections.length || !catalog.failureTypes.length) return off;
-  return { enabled: true, sections, failureTypes: catalog.failureTypes };
+  const sections = new Map<number, { id: number; name: string; orderTypes: string[] }>();
+  for (const item of catalog.sections.filter((row) => row.machineId === machineId)) {
+    const known = sections.get(item.id);
+    if (known) known.orderTypes = [...new Set([...known.orderTypes, ...item.orderTypes])];
+    else sections.set(item.id, { id: item.id, name: item.name, orderTypes: [...item.orderTypes] });
+  }
+  const list = [...sections.values()];
+  // Only the failure types that have a section on this machine
+  const failureTypes = catalog.failureTypes.filter((type) => list.some((section) => section.orderTypes.includes(type.value)));
+  if (!list.length || !failureTypes.length) return off;
+  return { enabled: true, sections: list, failureTypes };
 }
 
 export type WorkOrderAnswers = { sectionId: number; sectionName: string; failureReason: string; failureName: string };
@@ -205,9 +245,10 @@ export type WorkOrderAnswers = { sectionId: number; sectionName: string; failure
 export async function checkWorkOrderAnswers(alertId: string, section: unknown, failureReason: unknown): Promise<{ ok: true; answers: WorkOrderAnswers | null } | { ok: false; error: string }> {
   const options = await workOrderOptions(alertId);
   if (!options.enabled) return { ok: true, answers: null };
-  const chosenSection = options.sections.find((item) => String(item.id) === String(section));
   const chosenFailure = options.failureTypes.find((item) => item.value === failureReason);
-  if (!chosenSection || !chosenFailure) return { ok: false, error: "Choose the section and the failure type before closing." };
+  const chosenSection = options.sections.find((item) => String(item.id) === String(section));
+  if (!chosenSection || !chosenFailure) return { ok: false, error: "Choose the failure type and the section before closing." };
+  if (!chosenSection.orderTypes.includes(chosenFailure.value)) return { ok: false, error: `${chosenSection.name} isn't a section for ${chosenFailure.name}. Choose the section again.` };
   return { ok: true, answers: { sectionId: chosenSection.id, sectionName: chosenSection.name, failureReason: chosenFailure.value, failureName: chosenFailure.name } };
 }
 
@@ -406,16 +447,16 @@ async function close(alertId: string, comment: string | null) {
   try {
     await call("close", "CLOSE", "POST", closeUrl, {
       data: {
+        orderType: alert.woFailureReason,
         folio,
         workers: [{ userId: tech.userId, categoryCode: tech.categoryCode, workFinishedAt: finishedAt, workPerformed: comment?.trim() || "" }],
         sectionId: alert.woSectionId,
-        finishedAt,
-        failureReason: alert.woFailureReason
+        finishedAt
       }
     });
   } catch (error: any) {
     // Say who was sent, so a rejected worker can be checked by hand
-    throw new Error(`${error?.message ?? error} [sent ${folio}: ${name}, userId ${tech.userId}, ${tech.categoryCode}, section ${alert.woSectionId}, ${alert.woFailureReason}]`);
+    throw new Error(`${error?.message ?? error} [sent ${folio}: ${name}, userId ${tech.userId}, ${tech.categoryCode}, section ${alert.woSectionId}, order type ${alert.woFailureReason}]`);
   }
   if (!dryRun()) console.log(`ProcessGuard work order: closed ${folio} (${name}, section ${alert.woSectionName}, failure ${alert.woFailureName}).`);
 }
