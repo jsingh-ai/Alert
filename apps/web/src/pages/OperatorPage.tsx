@@ -708,17 +708,17 @@ function ActiveCall({ call, compact, inlineThread, threadOpen, onToggleThread, m
       {wo && (
         <div className="ms-confirm-wo">
           <label>
-            <span>Section <em>Required</em></span>
-            <select value={woSection} onChange={(event) => setWoSection(event.target.value)} disabled={act.isPending}>
-              <option value="">Choose the section</option>
-              {wo.sections.map((item) => <option key={item.id} value={String(item.id)}>{item.name}</option>)}
+            <span>Failure type <em>Required</em></span>
+            <select value={woFailure} onChange={(event) => { const next = event.target.value; setWoFailure(next); if (!wo.sections.some((item) => String(item.id) === woSection && item.orderTypes.includes(next))) setWoSection(""); }} disabled={act.isPending}>
+              <option value="">Choose the failure type</option>
+              {wo.failureTypes.map((item) => <option key={item.value} value={item.value}>{item.name}</option>)}
             </select>
           </label>
           <label>
-            <span>Failure type <em>Required</em></span>
-            <select value={woFailure} onChange={(event) => setWoFailure(event.target.value)} disabled={act.isPending}>
-              <option value="">Choose the failure type</option>
-              {wo.failureTypes.map((item) => <option key={item.value} value={item.value}>{item.name}</option>)}
+            <span>Section <em>Required</em></span>
+            <select value={woSection} onChange={(event) => setWoSection(event.target.value)} disabled={act.isPending || !woFailure}>
+              <option value="">{woFailure ? "Choose the section" : "Choose the failure type first"}</option>
+              {wo.sections.filter((item) => item.orderTypes.includes(woFailure)).map((item) => <option key={item.id} value={String(item.id)}>{item.name}</option>)}
             </select>
           </label>
         </div>
@@ -996,7 +996,7 @@ function TechChoicePrompt({ machineName, onChoose, onCancel }: { machineName: st
 
 /* ---------- Closed: a short, encouraging moment ---------- */
 
-type WorkOrderOptions = { enabled: boolean; sections: Array<{ id: number; name: string }>; failureTypes: Array<{ value: string; name: string }> };
+type WorkOrderOptions = { enabled: boolean; sections: Array<{ id: number; name: string; orderTypes: string[] }>; failureTypes: Array<{ value: string; name: string }> };
 type ClosedInfo = { id: number; teams: Array<Alert["department"]>; who: string[]; seconds: number };
 
 /** How long the moment stays up before it leaves on its own (a tap closes it sooner). */
