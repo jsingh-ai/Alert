@@ -636,6 +636,9 @@ function ActiveCall({ call, compact, inlineThread, threadOpen, onToggleThread, m
   // A Maintenance work-order call also needs the section and the failure type (their lists, see /work-order-options)
   const [woSection, setWoSection] = useState("");
   const [woFailure, setWoFailure] = useState("");
+  // Set when "Yes, close it" is pressed with something missing: only then are the missing fields marked (red, with *)
+  const [tried, setTried] = useState(false);
+  useEffect(() => setTried(false), [pending]);
 
   const act = useMutation({
     mutationFn: async ({ kind, alertIds, note, section, failureReason, woAlertId }: { kind: "close" | "cancel"; alertIds: string[]; note?: string; section?: string; failureReason?: string; woAlertId?: string }) => {
@@ -702,21 +705,28 @@ function ActiveCall({ call, compact, inlineThread, threadOpen, onToggleThread, m
   });
   const wo = woAlertId && woOptions.data?.data?.enabled ? woOptions.data.data : null;
   const woLoading = Boolean(woAlertId) && woOptions.isLoading;
+  const missing = {
+    failure: Boolean(wo) && !woFailure,
+    section: Boolean(wo) && !woSection,
+    description: needsDescription && !description.trim()
+  };
+  const show = (field: keyof typeof missing) => tried && missing[field];
+  const mark = <em aria-hidden="true">*</em>;
   const confirm = pending && (
     <div className={`ms-confirm ${needsDescription || wo ? "has-note" : ""}`} role="alertdialog" aria-label={pending.label}>
       <strong>{pending.label}</strong>
       {wo && (
         <div className="ms-confirm-wo">
           <label>
-            <span>Failure type <em>Required</em></span>
-            <select value={woFailure} onChange={(event) => { const next = event.target.value; setWoFailure(next); if (!wo.sections.some((item) => String(item.id) === woSection && item.orderTypes.includes(next))) setWoSection(""); }} disabled={act.isPending}>
+            <span>Failure type {show("failure") && mark}</span>
+            <select className={show("failure") ? "is-missing" : undefined} aria-required="true" aria-invalid={show("failure")} value={woFailure} onChange={(event) => { const next = event.target.value; setWoFailure(next); if (!wo.sections.some((item) => String(item.id) === woSection && item.orderTypes.includes(next))) setWoSection(""); }} disabled={act.isPending}>
               <option value="">Choose the failure type</option>
               {wo.failureTypes.map((item) => <option key={item.value} value={item.value}>{item.name}</option>)}
             </select>
           </label>
           <label>
-            <span>Section <em>Required</em></span>
-            <select value={woSection} onChange={(event) => setWoSection(event.target.value)} disabled={act.isPending || !woFailure}>
+            <span>Section {show("section") && mark}</span>
+            <select className={show("section") ? "is-missing" : undefined} aria-required="true" aria-invalid={show("section")} value={woSection} onChange={(event) => setWoSection(event.target.value)} disabled={act.isPending || !woFailure}>
               <option value="">{woFailure ? "Choose the section" : "Choose the failure type first"}</option>
               {wo.sections.filter((item) => item.orderTypes.includes(woFailure)).map((item) => <option key={item.id} value={String(item.id)}>{item.name}</option>)}
             </select>
@@ -725,13 +735,16 @@ function ActiveCall({ call, compact, inlineThread, threadOpen, onToggleThread, m
       )}
       {needsDescription && (
         <label className="ms-confirm-note">
-          <span>What was the issue? <em>Required</em></span>
-          <textarea value={description} onChange={(event) => setDescription(event.target.value)} rows={3} maxLength={500} placeholder="A short description" autoFocus disabled={act.isPending} />
+          <span>What was the issue? {show("description") && mark}</span>
+          <textarea className={show("description") ? "is-missing" : undefined} aria-required="true" aria-invalid={show("description")} value={description} onChange={(event) => setDescription(event.target.value)} rows={3} maxLength={500} placeholder="A short description" autoFocus disabled={act.isPending} />
         </label>
       )}
       <div>
         <button type="button" className="ms-btn ghost" autoFocus={!needsDescription} onClick={() => { setPending(null); setDescription(""); setWoSection(""); setWoFailure(""); }} disabled={act.isPending}>Back</button>
-        <button type="button" className={`ms-btn ${pending.kind === "close" ? "primary" : "danger"}`} onClick={() => act.mutate({ ...pending, note: needsDescription ? description.trim() : undefined, section: wo ? woSection : undefined, failureReason: wo ? woFailure : undefined, woAlertId: wo ? woAlertId : undefined })} disabled={act.isPending || disabled || (needsDescription && !description.trim()) || woLoading || Boolean(wo && (!woSection || !woFailure))}>
+        <button type="button" className={`ms-btn ${pending.kind === "close" ? "primary" : "danger"}`} onClick={() => {
+          if (missing.failure || missing.section || missing.description) { setTried(true); return; }
+          act.mutate({ ...pending, note: needsDescription ? description.trim() : undefined, section: wo ? woSection : undefined, failureReason: wo ? woFailure : undefined, woAlertId: wo ? woAlertId : undefined });
+        }} disabled={act.isPending || disabled || woLoading}>
           {act.isPending ? "Working…" : pending.kind === "close" ? "Yes, close it" : "Yes, cancel"}
         </button>
       </div>

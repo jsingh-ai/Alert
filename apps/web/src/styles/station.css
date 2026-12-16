@@ -591,16 +591,18 @@
 .ms-confirm.has-note { display: grid; justify-content: stretch; }
 .ms-confirm-note { display: grid; gap: 0.35rem; }
 .ms-confirm-note span { font-size: 0.875rem; font-weight: 650; }
-.ms-confirm-note em { font-style: normal; font-weight: 600; color: var(--pg-muted); }
+.ms-confirm-note em { font-style: normal; font-weight: 700; color: var(--pg-wait); }
 .ms-confirm-note textarea { width: 100%; resize: vertical; min-height: 4.5rem; padding: 0.6rem 0.75rem; border: 1px solid var(--pg-line); border-radius: 10px; background: var(--pg-card); color: inherit; font: inherit; }
 .ms-confirm-note textarea:focus-visible { outline: 2px solid var(--pg-text); outline-offset: 1px; }
 .ms-confirm.has-note > div { justify-content: flex-end; }
 .ms-confirm > .ms-confirm-wo { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: 0.75rem; }
 .ms-confirm-wo label { display: grid; gap: 0.35rem; }
 .ms-confirm-wo span { font-size: 0.875rem; font-weight: 650; }
-.ms-confirm-wo em { font-style: normal; font-weight: 600; color: var(--pg-muted); }
+.ms-confirm-wo em { font-style: normal; font-weight: 700; color: var(--pg-wait); }
 .ms-confirm-wo select { width: 100%; min-height: 48px; padding: 0.5rem 0.75rem; border: 1px solid var(--pg-line); border-radius: 10px; background: var(--pg-card); color: inherit; font: inherit; }
 .ms-confirm-wo select:focus-visible { outline: 2px solid var(--pg-text); outline-offset: 1px; }
+/* Pressed "Yes, close it" with this left empty */
+.ms-confirm-wo select.is-missing, .ms-confirm-note textarea.is-missing { border-color: var(--pg-wait); box-shadow: 0 0 0 1px var(--pg-wait); }
 .ms-confirm.has-note > .ms-confirm-wo { justify-content: stretch; }
 
 /* A person's own notifications switch (only shown if an admin allowed it) */
