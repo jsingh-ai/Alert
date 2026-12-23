@@ -8,14 +8,14 @@
 .cfg-page ul { list-style: none; padding: 0; }
 .cfg-page fieldset { min-width: 0; padding: 0; border: 0; }
 
-.cfg-layout { flex: 1; display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 1.5rem; align-items: start; }
+.cfg-layout { flex: 1; display: grid; grid-template-columns: 270px minmax(0, 1fr); gap: 1.5rem; align-items: start; }
 
 /* ---------- Side menu ---------- */
-.cfg-nav { position: sticky; top: 1rem; display: grid; gap: 1.1rem; padding: 0.9rem 0.6rem; border: 1px solid var(--pg-line); border-radius: 14px; background: var(--pg-card); box-shadow: var(--pg-shadow); }
-.cfg-nav-group { display: grid; gap: 2px; }
-.cfg-nav-group h2 { padding: 0 0.6rem 0.35rem; font-size: 0.6875rem; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; color: var(--pg-muted); }
-.cfg-page .cfg-nav button { display: flex; align-items: center; gap: 0.65rem; min-height: 40px; padding: 0 0.6rem; border: 0; border-radius: 9px; background: transparent; color: var(--pg-text-2); font-size: 0.9375rem; font-weight: 500; text-align: left; cursor: pointer; }
-.cfg-page .cfg-nav button svg { flex: none; width: 18px; height: 18px; color: var(--pg-muted); }
+.cfg-nav { position: sticky; top: 1rem; min-height: calc(100vh - 2rem); align-content: start; display: grid; gap: 1.5rem; padding: 1.25rem 0.8rem; border: 1px solid var(--pg-line); border-radius: 14px; background: var(--pg-card); box-shadow: var(--pg-shadow); }
+.cfg-nav-group { display: grid; gap: 4px; }
+.cfg-nav-group h2 { padding: 0 0.75rem 0.45rem; font-size: 0.75rem; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; color: var(--pg-muted); }
+.cfg-page .cfg-nav button { display: flex; align-items: center; gap: 0.8rem; min-height: 48px; padding: 0 0.75rem; border: 0; border-radius: 10px; background: transparent; color: var(--pg-text-2); font-size: 1.0625rem; font-weight: 500; text-align: left; cursor: pointer; }
+.cfg-page .cfg-nav button svg { flex: none; width: 21px; height: 21px; color: var(--pg-muted); }
 .cfg-page .cfg-nav button:hover { background: var(--pg-hover); color: var(--pg-text); }
 .cfg-page .cfg-nav button.on { background: var(--pg-selected, var(--pg-hover)); color: var(--pg-text); font-weight: 600; box-shadow: inset 3px 0 0 var(--pg-text); }
 .cfg-page .cfg-nav button.on svg { color: var(--pg-text); }
@@ -117,12 +117,19 @@
 .cfg-user-main strong { display: flex; align-items: baseline; gap: 0.45rem; min-width: 0; font-weight: 600; white-space: nowrap; overflow: hidden; }
 .cfg-user-main strong small { color: var(--pg-faint); font-size: 0.8125rem; font-weight: 500; overflow: hidden; text-overflow: ellipsis; }
 .cfg-user-main > span { color: var(--pg-muted); font-size: 0.8125rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cfg-user-companies { flex: none; max-width: 45%; color: var(--pg-muted); font-size: 0.8125rem; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cfg-role { flex: none; height: 24px; display: inline-flex; align-items: center; padding: 0 0.55rem; border-radius: 7px; background: var(--pg-track); color: var(--pg-text-2); font-size: 0.75rem; font-weight: 600; }
 .cfg-role.admin { background: var(--pg-text); color: var(--pg-card); }
 .cfg-role.viewer { background: var(--pg-way-soft); color: var(--pg-way-text); }
 
 /* Editor */
 .cfg-editor { position: sticky; top: 1rem; }
+/* The user editor opens as a dialog in the middle, with the page blurred behind */
+.cfg-modal-backdrop { position: fixed; inset: 0; z-index: 50; display: grid; place-items: start center; padding: 4vh 1rem; overflow-y: auto; background: rgba(15, 23, 42, 0.35); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+.cfg-modal { width: min(760px, 100%); outline: none; }
+.cfg-modal .cfg-editor { position: static; }
+@media (prefers-reduced-motion: no-preference) { .cfg-modal { animation: cfgModalIn 0.16s ease-out; } }
+@keyframes cfgModalIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 .cfg-form { display: grid; gap: 1.35rem; padding: 1.2rem 1.25rem 1.25rem; }
 .cfg-fieldset { display: grid; gap: 0.75rem; }
 .cfg-fieldset legend { margin-bottom: 0.65rem; padding: 0; font-size: 0.75rem; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: var(--pg-muted); }
@@ -143,7 +150,22 @@
 .cfg-choice small { color: var(--pg-muted); font-size: 0.8125rem; line-height: 1.35; }
 .cfg-choice.on { border-color: var(--pg-line-2); background: var(--pg-hover); }
 .cfg-choice:has(input:focus-visible) { outline: 3px solid var(--pg-ring); outline-offset: 2px; }
+/* Users editor: the other companies a person is in, each with its role */
+.cfg-companies { display: grid; gap: 0.5rem; }
+.cfg-company { display: grid; grid-template-columns: auto 1fr minmax(8.5rem, auto); align-items: center; column-gap: 0.6rem; row-gap: 0.2rem; padding: 0.5rem 0.75rem; border: 1px solid var(--pg-line); border-radius: 10px; cursor: pointer; min-height: 48px; }
+.cfg-company strong { font-weight: 600; }
+.cfg-company > span { color: var(--pg-muted); font-size: 0.8125rem; text-align: right; }
+.cfg-company > select.cfg-input { height: 34px; }
+.cfg-company > small { grid-column: 2 / -1; color: var(--pg-muted); font-size: 0.8125rem; }
+.cfg-company.on { border-color: var(--pg-line-2); background: var(--pg-hover); }
+.cfg-company:has(input:disabled) { cursor: default; }
+.cfg-company:has(input:focus-visible) { outline: 3px solid var(--pg-ring); outline-offset: 2px; }
+/* The master admin: every person and the companies they are in */
+.cfg-people-tags { display: flex; flex-wrap: wrap; gap: 0.35rem; }
 .cfg-chips { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+/* Users list grouped by department (responders) */
+.cfg-list-group { display: flex; align-items: center; gap: 0.5rem; padding: 0.75rem 1.25rem 0.4rem; color: var(--pg-muted); font-size: 0.75rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
+.cfg-list-group em { font-style: normal; font-weight: 600; letter-spacing: 0; color: var(--pg-faint); }
 .cfg-page .cfg-chip { display: inline-flex; align-items: center; gap: 0.45rem; min-height: 36px; padding: 0 0.8rem; border: 1px solid var(--pg-line-2); border-radius: 99px; background: var(--pg-card); color: var(--pg-text-2); font-size: 0.875rem; font-weight: 500; cursor: pointer; }
 .cfg-page .cfg-chip.team { padding-left: 0.35rem; }
 .cfg-page .cfg-chip:hover { background: var(--pg-hover); }
@@ -171,12 +193,22 @@
 .cfg-inline .cfg-field { flex: 1 1 160px; }
 .cfg-inline .cfg-field:has(.short) { flex: 0 0 auto; }
 .cfg-card > .cfg-inline:not(.cfg-card-foot) { padding: 1rem 1.25rem 1.15rem; }
+
+/* Machine groups that open and close: the group name is the button, with a turning arrow */
+.cfg-collapse-head { min-width: 0; }
+.cfg-collapse { display: inline-flex; align-items: center; gap: 0.45rem; margin: -0.2rem 0 -0.2rem -0.3rem; padding: 0.2rem 0.4rem 0.2rem 0.3rem; border: 0; border-radius: 8px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.cfg-collapse:hover { background: var(--pg-hover); }
+.cfg-collapse:focus-visible { outline: 2px solid var(--pg-ring); outline-offset: 2px; }
+.cfg-collapse svg { width: 16px; height: 16px; flex: none; color: var(--pg-muted); transition: transform 0.15s ease; }
+.cfg-collapse[aria-expanded="true"] svg { transform: rotate(90deg); }
+.cfg-collapse-head p { margin-left: 1.45rem; }
+.cfg-card.collapsed > .cfg-card-head { border-bottom: 0; }
+.cfg-group-add { padding: 1rem 1.25rem 1.15rem; border-bottom: 1px solid var(--pg-line); background: color-mix(in srgb, var(--pg-track) 40%, var(--pg-card)); }
+.cfg-group-add .cfg-error { flex-basis: 100%; }
+@media (prefers-reduced-motion: reduce) { .cfg-collapse svg { transition: none; } }
 .cfg-card-foot.cfg-inline { align-items: center; }
 .cfg-card-foot.cfg-inline .cfg-input { flex: 1 1 180px; width: auto; }
 .cfg-card-foot.cfg-inline .cfg-input.short { flex: 0 0 auto; }
-.cfg-token { display: grid; gap: 0.35rem; margin: 0 1.25rem 1.15rem; padding: 0.85rem 1rem; border-radius: 10px; background: var(--pg-way-soft); box-shadow: inset 0 0 0 1px var(--pg-way-line); }
-.cfg-token code { padding: 0.35rem 0.5rem; border-radius: 6px; background: var(--pg-card); font-size: 0.875rem; overflow-wrap: anywhere; user-select: all; }
-.cfg-token span { color: var(--pg-text-2); font-size: 0.8125rem; }
 .cfg-metrics { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
 .cfg-metric { display: grid; gap: 0.25rem; padding: 1rem 1.25rem; border-right: 1px solid var(--pg-line); border-bottom: 1px solid var(--pg-line); margin: 0 -1px -1px 0; }
 .cfg-metric span { font-size: 0.75rem; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: var(--pg-muted); }
@@ -192,7 +224,7 @@
 @media (max-width: 1440px) {
   /* Laptops (with the app's sidebar): the menu becomes a row of sections across the top, so the content gets the width */
   .cfg-layout { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
-  .cfg-nav { position: static; display: flex; gap: 0.25rem; overflow-x: auto; padding: 0.4rem; scrollbar-width: none; }
+  .cfg-nav { position: static; min-height: 0; display: flex; gap: 0.25rem; overflow-x: auto; padding: 0.4rem; scrollbar-width: none; }
   .cfg-nav::-webkit-scrollbar { display: none; }
   .cfg-nav-group { display: flex; gap: 0.25rem; }
   .cfg-nav-group h2 { display: none; }
@@ -224,3 +256,6 @@
 .cfg-teams-link { display: grid; gap: 0.6rem; padding: 0.25rem 1.25rem 1rem; }
 .cfg-teams-link small { color: var(--pg-muted); }
 .cfg-teams-link .cfg-inline { flex-wrap: wrap; }
+/* Companies: renaming one in its row */
+.cfg-rename { flex: 1; display: flex; gap: 0.5rem; align-items: center; }
+.cfg-rename .cfg-input { flex: 1; min-width: 0; }

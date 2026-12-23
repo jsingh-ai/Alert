@@ -3,18 +3,9 @@ import bcrypt from "bcryptjs";
 import { config } from "../config.js";
 import { prisma } from "../db.js";
 import { homeForRole, navForRole } from "../nav.js";
-import { signSession } from "../services/auth.js";
+import { companiesFor, membershipForCompany, signSession } from "../services/auth.js";
 import { departmentWhereForContext, machineWhereForContext } from "../services/permissions.js";
 import { getPublicQuickLoginProfiles, getQuickLoginProfiles, quickLoginUsernameByProfile, normalizeQuickLoginProfiles } from "../services/quickLoginService.js";
-
-function publicMembership(membership: any) {
-  return {
-    id: membership.id,
-    companyId: membership.companyId,
-    companyName: membership.company.name,
-    role: membership.role
-  };
-}
 
 async function sessionPayload(membershipId: string) {
   const membership = await prisma.membership.findUniqueOrThrow({
@@ -30,8 +21,11 @@ async function sessionPayload(membershipId: string) {
       username: membership.user.username,
       displayName: membership.user.displayName,
       workId: membership.user.workId,
-      email: membership.user.email
+      email: membership.user.email,
+      isMasterAdmin: membership.user.isMasterAdmin
     },
+    // What the company switcher offers (only shown when there is more than one)
+    companies: await companiesFor(membership.user),
     company: {
       id: membership.company.id,
       name: membership.company.name,
@@ -48,6 +42,21 @@ async function sessionPayload(membershipId: string) {
     homePath: homeForRole(membership.role as any),
     demoMode: config.demoMode
   };
+}
+
+/** A per-person, per-company marker: the most recently touched one is the company they last worked in. */
+const LAST_COMPANY_KEY = "last_company";
+
+async function lastCompanyOf(userId: string, companyIds: string[]) {
+  const row = await prisma.userPreference.findFirst({ where: { userId, key: LAST_COMPANY_KEY, companyId: { in: companyIds } }, orderBy: { updatedAt: "desc" }, select: { companyId: true } });
+  return row?.companyId;
+}
+
+async function rememberCompany(userId: string, companyId: string) {
+  // A failure here must never stop anyone signing in
+  await prisma.userPreference
+    .upsert({ where: { userId_companyId_key: { userId, companyId, key: LAST_COMPANY_KEY } }, create: { userId, companyId, key: LAST_COMPANY_KEY, value: Date.now() }, update: { value: Date.now() } })
+    .catch(() => undefined);
 }
 
 export async function authRoutes(app: FastifyInstance) {
@@ -71,20 +80,35 @@ export async function authRoutes(app: FastifyInstance) {
       return reply.code(401).send({ success: false, error: "Invalid username or password." });
     }
 
-    const memberships = user.memberships.filter((membership) => membership.company.active);
-    if (memberships.length === 0) {
+    // The master admin can open every active company; anyone else, the companies they belong to
+    const companies = await companiesFor(user);
+    if (companies.length === 0) {
       return reply.code(403).send({ success: false, error: "No active company access." });
     }
 
-    if (!body.companyId && memberships.length > 1) {
-      return reply.send({ success: true, needsCompany: true, companies: memberships.map(publicMembership) });
-    }
-
-    const membership = body.companyId ? memberships.find((item) => item.companyId === body.companyId) : memberships[0];
+    // Opens the company asked for, else the one they last worked in, else their first; they switch inside the app
+    const companyId = body.companyId ?? (await lastCompanyOf(user.id, companies.map((company) => company.id))) ?? companies[0].id;
+    const membership = await membershipForCompany(user, companyId);
     if (!membership) {
       return reply.code(403).send({ success: false, error: "Selected company is not available for this user." });
     }
+    await rememberCompany(user.id, membership.companyId);
 
+    const token = signSession(app, membership);
+    return reply.send({ success: true, token, session: await sessionPayload(membership.id) });
+  });
+
+  /** Move to another company without signing out: a new session for it. */
+  app.post("/api/auth/switch-company", { ...authRateLimit, preHandler: app.authenticate }, async (request, reply) => {
+    const companyId = typeof (request.body as { companyId?: unknown } | undefined)?.companyId === "string" ? (request.body as { companyId: string }).companyId.trim() : "";
+    if (!companyId) return reply.code(400).send({ success: false, error: "Pick a company." });
+    const user = request.membershipContext!.user;
+    const membership = await membershipForCompany(user, companyId);
+    if (!membership) {
+      return reply.code(403).send({ success: false, error: "That company isn't available to you." });
+    }
+    request.log.info({ userId: user.id, from: request.session.companyId, to: companyId }, "company switched");
+    await rememberCompany(user.id, membership.companyId);
     const token = signSession(app, membership);
     return reply.send({ success: true, token, session: await sessionPayload(membership.id) });
   });

@@ -386,29 +386,6 @@
 }
 @keyframes lpSpin { to { transform: rotate(360deg); } }
 
-/* Workspace chooser (multi-company accounts) */
-.login-workspaces { display: grid; gap: 0.6rem; }
-.login-page .login-workspace {
-  width: 100%;
-  min-height: 56px;
-  padding: 0.75rem 0.85rem 0.75rem 1rem;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  align-items: center;
-  gap: 0.75rem;
-  text-align: left;
-  border: 1px solid var(--lp-line);
-  border-radius: 12px;
-  background: var(--lp-card);
-  color: var(--lp-text);
-  cursor: pointer;
-  transition: border-color 0.15s ease, background-color 0.15s ease;
-}
-.login-page .login-workspace:hover:not(:disabled) { border-color: var(--lp-accent); background: #f8faff; }
-.login-page .login-workspace:focus-visible { outline: none; box-shadow: 0 0 0 4px var(--lp-accent-ring); border-color: var(--lp-accent); }
-.login-workspace-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.login-workspace-role { padding: 0.15rem 0.5rem; border-radius: 999px; background: var(--lp-accent-soft); color: var(--lp-accent); font-size: 0.72rem; font-weight: 600; text-transform: capitalize; }
-.login-workspace-chevron { width: 18px; height: 18px; color: var(--lp-muted); }
 .login-page .login-text-button {
   justify-self: center;
   margin-top: 0.4rem;

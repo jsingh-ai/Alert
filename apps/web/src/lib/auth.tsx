@@ -12,6 +12,7 @@ type AuthContextValue = {
   demoLogin: (profile: string) => Promise<void>;
   logout: () => void;
   refresh: () => Promise<void>;
+  switchCompany: (companyId: string, options?: { stay?: boolean }) => Promise<void>;
 };
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -63,6 +64,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setSession(result.session);
   }
 
+  /**
+   * Move to another company. This phone stops getting the old company's calls first (it can be turned on again in the
+   * new one). Then the page reloads, so nothing from the old company stays on screen or in the live connection.
+   */
+  async function switchCompany(companyId: string, options: { stay?: boolean } = {}) {
+    const result = await postJson<any>("/api/auth/switch-company", { companyId });
+    if (!result.token) throw new Error("That company couldn't be opened.");
+    forgetPushDevice();
+    applyToken(result.token);
+    // stay: reopen the same page in the new company (Admin's Company field), else the new company's home page
+    window.location.assign(options.stay ? window.location.pathname : result.session?.homePath ?? "/");
+  }
+
   function logout() {
     // This device stops getting this person's calls (a shared phone shouldn't buzz for the last user)
     forgetPushDevice();
@@ -70,7 +84,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setSession(null);
   }
 
-  const value = useMemo(() => ({ token, session, loading, login, demoLogin, logout, refresh }), [token, session, loading]);
+  const value = useMemo(() => ({ token, session, loading, login, demoLogin, logout, refresh, switchCompany }), [token, session, loading]);
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 

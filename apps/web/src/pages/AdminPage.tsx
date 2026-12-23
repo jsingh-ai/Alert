@@ -1,26 +1,32 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, deleteJson, patchJson, postJson, putJson } from "../lib/api";
 import { SuiteHeader, TeamIcon } from "../components/Suite";
-import { BellRingIcon, ChartIcon, ChevronRightIcon, LayersIcon, MessageIcon, PlusIcon, StationIcon, UserIcon, UsersIcon, WrenchIcon } from "../components/icons";
+import { ChartIcon, ChevronRightIcon, LayersIcon, MessageIcon, PlusIcon, StationIcon, UserIcon, UsersIcon, WrenchIcon } from "../components/icons";
+import { useAuth } from "../lib/auth";
+import { companyDisplayName } from "../lib/format";
 import "../styles/admin.css";
 
 /*
  * Admin: one page, a side menu in four groups instead of a row of tabs.
  *   People   Users (role first, then exactly the access that role takes), Quick login
- *   Floor    Machines (by machine group), Pagers
+ *   Floor    Machines (by machine group)
  *   Calls    Departments and the reasons operators pick, Call buttons on Machine Station
  *   System   Status, Message channels
  * Each section is one or two cards with their own headings; lists are rows with quiet actions.
  */
 
 type Role = "OPERATOR" | "RESPONDER" | "MANAGER" | "ADMIN";
-type SectionId = "users" | "quick" | "machines" | "pagers" | "departments" | "buttons" | "status" | "channels";
+type SectionId = "users" | "quick" | "machines" | "departments" | "buttons" | "status" | "channels" | "companies";
+type SectionGroup = { group: string; items: Array<{ id: SectionId; label: string; icon: typeof UsersIcon }> };
 
-const SECTIONS: Array<{ group: string; items: Array<{ id: SectionId; label: string; icon: typeof UsersIcon }> }> = [
+/** The master admin only: every company, and adding one. */
+const MASTER_SECTIONS: SectionGroup[] = [{ group: "All companies", items: [{ id: "companies", label: "Companies", icon: LayersIcon }] }];
+
+const SECTIONS: SectionGroup[] = [
   { group: "People", items: [{ id: "users", label: "Users", icon: UsersIcon }, { id: "quick", label: "Quick login", icon: UserIcon }] },
-  { group: "Floor", items: [{ id: "machines", label: "Machines", icon: StationIcon }, { id: "pagers", label: "Pagers", icon: BellRingIcon }] },
+  { group: "Floor", items: [{ id: "machines", label: "Machines", icon: StationIcon }] },
   { group: "Calls", items: [{ id: "departments", label: "Departments", icon: WrenchIcon }, { id: "buttons", label: "Call buttons", icon: LayersIcon }] },
   { group: "System", items: [{ id: "status", label: "Status", icon: ChartIcon }, { id: "channels", label: "Message channels", icon: MessageIcon }] }
 ];
@@ -65,10 +71,12 @@ function useSave<T>(fn: (input: T) => Promise<unknown>, also: string[][] = []) {
 export function AdminPage() {
   const admin = useAdmin();
   const data = admin.data?.data;
+  const { session } = useAuth();
+  const sections = session?.user.isMasterAdmin ? [...MASTER_SECTIONS, ...SECTIONS] : SECTIONS;
   const [section, setSection] = useState<SectionId>(() => {
     try {
       const saved = localStorage.getItem(SECTION_KEY) as SectionId | null;
-      return saved && SECTIONS.some((group) => group.items.some((item) => item.id === saved)) ? saved : "users";
+      return saved && sections.some((group) => group.items.some((item) => item.id === saved)) ? saved : "users";
     } catch {
       return "users";
     }
@@ -81,14 +89,14 @@ export function AdminPage() {
       // private mode: it just opens on Users next time
     }
   };
-  const current = SECTIONS.flatMap((group) => group.items).find((item) => item.id === section);
+  const current = sections.flatMap((group) => group.items).find((item) => item.id === section);
 
   return (
     <div className="su-page cfg-page">
       <SuiteHeader eyebrow="Settings" title="Admin" />
       <div className="cfg-layout">
         <nav className="cfg-nav" aria-label="Admin sections">
-          {SECTIONS.map((group) => (
+          {sections.map((group) => (
             <div key={group.group} className="cfg-nav-group">
               <h2>{group.group}</h2>
               {group.items.map((item) => (
@@ -101,7 +109,9 @@ export function AdminPage() {
           ))}
         </nav>
         <main className="cfg-main" aria-label={current?.label}>
-          {section === "status" ? (
+          {section === "companies" && session?.user.isMasterAdmin ? (
+            <CompaniesSection />
+          ) : section === "status" ? (
             <StatusSection />
           ) : section === "channels" ? (
             <ChannelsSection />
@@ -116,8 +126,6 @@ export function AdminPage() {
             <QuickLoginSection data={data} />
           ) : section === "machines" ? (
             <MachinesSection data={data} />
-          ) : section === "pagers" ? (
-            <PagersSection data={data} />
           ) : section === "departments" ? (
             <DepartmentsSection data={data} />
           ) : (
@@ -130,6 +138,31 @@ export function AdminPage() {
 }
 
 /* ---------- Building blocks ---------- */
+
+/** A dialog over the page, with the page blurred behind it. Escape or a click outside closes it. */
+function Modal({ label, onClose, children }: { label: string; onClose: () => void; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement | null;
+    ref.current?.focus();
+    const overflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKey = (event: globalThis.KeyboardEvent) => { if (event.key === "Escape") close.current(); };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.body.style.overflow = overflow;
+      before?.focus?.();
+    };
+  }, []);
+  return (
+    <div className="cfg-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+      <div ref={ref} className="cfg-modal" role="dialog" aria-modal="true" aria-label={label} tabIndex={-1}>{children}</div>
+    </div>
+  );
+}
 
 function Card({ title, meta, actions, children, className = "" }: { title: string; meta?: ReactNode; actions?: ReactNode; children: ReactNode; className?: string }) {
   return (
@@ -189,27 +222,6 @@ function roleOf(user: any): string {
 }
 
 /** One line under a user's name: what they cover. */
-function accessSummary(user: any, data: any) {
-  const role = roleOf(user);
-  const access = scopesOf(user);
-  const names = (list: any[], ids: string[]) => ids.map((id) => list.find((item: any) => item.id === id)?.name).filter(Boolean).sort(naturalSort.compare) as string[];
-  const groups = names(data.machineGroups, access.machineGroupIds);
-  const machines = names(data.machines, access.machineIds);
-  const machinesText = [...groups.map((name) => `all ${name}`), ...(machines.length > 3 ? [`${machines.length} machines`] : machines)].join(", ");
-  switch (role) {
-    case "ADMIN":
-      return "Everything";
-    case "OPERATOR":
-      return machines.length === 1 && !groups.length ? machines[0] : groups.length ? `Shared station · ${groups.join(", ")}` : machines.length ? `${machines.length} machines (old setup)` : "No machine yet";
-    case "RESPONDER":
-      return `${names(data.departments, access.departmentIds).join(", ") || "No department yet"} · ${machinesText || "every machine"}`;
-    case "MANAGER":
-      return groups.length ? groups.join(", ") : "Every machine group";
-    default:
-      return "Viewer, no longer used: pick a new role";
-  }
-}
-
 function initials(name: string) {
   return name.split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]?.toUpperCase()).join("") || "?";
 }
@@ -217,10 +229,15 @@ function initials(name: string) {
 function UsersSection({ data }: { data: any }) {
   const users: any[] = data.users ?? [];
   const [selectedId, setSelectedId] = useState<string | "new" | null>(null);
-  const [filter, setFilter] = useState<"ALL" | Role>("ALL");
+  const [filter, setFilter] = useState<"ALL" | "MULTI" | Role>("ALL");
   const [search, setSearch] = useState("");
+  const { session } = useAuth();
+  // Only an admin of more than one company sees who else is in their other companies
+  const multiCompany = (data.managedCompanies ?? []).length > 1;
+  const isMulti = (user: any) => (user.otherCompanies ?? []).length > 0;
+  const companiesOf = (user: any) => [session?.company?.name ?? "", ...(user.otherCompanies ?? []).map((other: any) => other.companyName)].filter(Boolean).map(companyDisplayName).join(" · ");
   const shown = users
-    .filter((user) => filter === "ALL" || roleOf(user) === filter)
+    .filter((user) => filter === "ALL" || (filter === "MULTI" ? isMulti(user) : roleOf(user) === filter))
     .filter((user) => !search.trim() || `${user.displayName} ${user.username}`.toLowerCase().includes(search.trim().toLowerCase()))
     .sort((a, b) => Number(b.active) - Number(a.active) || naturalSort.compare(a.displayName, b.displayName));
   const selected = selectedId && selectedId !== "new" ? users.find((user) => user.id === selectedId) : null;
@@ -229,9 +246,35 @@ function UsersSection({ data }: { data: any }) {
     if (selectedId && selectedId !== "new" && !selected) setSelectedId(null);
   }, [selectedId, selected]);
   const counts = (role: Role) => users.filter((user) => roleOf(user) === role).length;
+  // Responders: show them by department. Several can be picked; someone in two departments shows under both.
+  const [departmentFilter, setDepartmentFilter] = useState<Set<string>>(new Set());
+  const departments: any[] = (data.departments ?? []).filter((department: any) => department.active || users.some((user) => roleOf(user) === "RESPONDER" && scopesOf(user).departmentIds.includes(department.id)));
+  const byDepartment = filter === "RESPONDER" && departmentFilter.size > 0
+    ? departments.filter((department) => departmentFilter.has(department.id)).map((department) => ({ department, people: shown.filter((user) => scopesOf(user).departmentIds.includes(department.id)) }))
+    : null;
+  const toggleDepartment = (id: string) => setDepartmentFilter((current) => {
+    const next = new Set(current);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    return next;
+  });
+  const row = (user: any, key: string) => (
+    <li key={key}>
+      <button type="button" className={`cfg-user ${selectedId === user.id ? "on" : ""} ${user.active ? "" : "inactive"}`} onClick={() => setSelectedId(user.id)}>
+        <span className="cfg-avatar" aria-hidden="true">{initials(user.displayName)}</span>
+        <span className="cfg-user-main">
+          <strong>{user.displayName}</strong>
+          <span>{ROLE_LABEL[roleOf(user)] ?? roleOf(user)}</span>
+        </span>
+        {isMulti(user) && <span className="cfg-user-companies">{companiesOf(user)}</span>}
+        {!user.active && <span className="cfg-badge off">Off</span>}
+        <ChevronRightIcon className="cfg-chev" />
+      </button>
+    </li>
+  );
 
   return (
-    <div className="cfg-split">
+    <div className="cfg-stack">
       <Card
         title="Users"
         meta={`${users.filter((user) => user.active).length} active`}
@@ -239,41 +282,41 @@ function UsersSection({ data }: { data: any }) {
         className="cfg-users"
       >
         <div className="cfg-toolbar">
+          {(session?.companies ?? []).length > 1 && <CompanyField />}
           <input className="cfg-input" type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search by name" aria-label="Search users" />
           <div className="cfg-seg" role="group" aria-label="Show">
-            {(["ALL", "OPERATOR", "RESPONDER", "MANAGER", "ADMIN"] as const).map((role) => (
+            {(["ALL", "OPERATOR", "RESPONDER", "MANAGER", "ADMIN", ...(multiCompany ? ["MULTI" as const] : [])] as const).map((role) => (
               <button key={role} type="button" aria-pressed={filter === role} className={filter === role ? "on" : ""} onClick={() => setFilter(role)}>
-                {role === "ALL" ? "All" : `${ROLE_LABEL[role]}s`}{role !== "ALL" && <em>{counts(role)}</em>}
+                {role === "ALL" ? "All" : role === "MULTI" ? "Multi-company" : `${ROLE_LABEL[role]}s`}{role !== "ALL" && <em>{role === "MULTI" ? users.filter(isMulti).length : counts(role)}</em>}
               </button>
             ))}
           </div>
+          {filter === "RESPONDER" && departments.length > 0 && (
+            <div className="cfg-chips" role="group" aria-label="Departments">
+              {departments.map((department) => (
+                <button key={department.id} type="button" className={`cfg-chip team ${departmentFilter.has(department.id) ? "on" : ""}`} aria-pressed={departmentFilter.has(department.id)} onClick={() => toggleDepartment(department.id)}>
+                  <TeamIcon department={department} size="sm" />{department.name}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
         <ul className="cfg-list">
-          {shown.map((user) => (
-            <li key={user.id}>
-              <button type="button" className={`cfg-user ${selectedId === user.id ? "on" : ""} ${user.active ? "" : "inactive"}`} onClick={() => setSelectedId(user.id)}>
-                <span className="cfg-avatar" aria-hidden="true">{initials(user.displayName)}</span>
-                <span className="cfg-user-main">
-                  <strong>{user.displayName}<small>@{user.username}</small></strong>
-                  <span>{accessSummary(user, data)}</span>
-                </span>
-                <span className={`cfg-role ${roleOf(user).toLowerCase()}`}>{ROLE_LABEL[roleOf(user)] ?? roleOf(user)}</span>
-                {!user.active && <span className="cfg-badge off">Off</span>}
-                <ChevronRightIcon className="cfg-chev" />
-              </button>
-            </li>
-          ))}
-          {shown.length === 0 && <li className="cfg-empty">{users.length ? "No users match." : "No users yet."}</li>}
+          {byDepartment
+            ? byDepartment.map(({ department, people }) => [
+                <li key={`head-${department.id}`} className="cfg-list-group">{department.name}<em>{people.length}</em></li>,
+                ...people.map((user) => row(user, `${department.id}-${user.id}`)),
+                ...(people.length ? [] : [<li key={`none-${department.id}`} className="cfg-empty">No responders in {department.name}.</li>])
+              ])
+            : shown.map((user) => row(user, user.id))}
+          {!byDepartment && shown.length === 0 && <li className="cfg-empty">{users.length ? "No users match." : "No users yet."}</li>}
         </ul>
       </Card>
 
-      {selectedId ? (
-        <UserEditor key={selectedId} user={selected} data={data} onDone={(id) => setSelectedId(id)} onClose={() => setSelectedId(null)} />
-      ) : (
-        <section className="cfg-card cfg-hint">
-          <UsersIcon />
-          <p><strong>Pick a user to change them, or add a new one.</strong><span>Each role gets exactly the access it needs: an operator their machine, a responder their department and machines, a manager their machine groups.</span></p>
-        </section>
+      {selectedId && (
+        <Modal label={selected ? selected.displayName : "New user"} onClose={() => setSelectedId(null)}>
+          <UserEditor key={selectedId} user={selected} data={data} onDone={(id) => setSelectedId(id)} onClose={() => setSelectedId(null)} />
+        </Modal>
       )}
     </div>
   );
@@ -294,6 +337,8 @@ type Draft = {
   reminderSeconds: number;
   /** Responder: may switch their own call notifications off from their view. */
   canMuteNotifications: boolean;
+  /** Other companies this admin manages that the person is also in, with their role there. */
+  companies: Map<string, Role>;
 };
 
 /** What a responder can pick for how often a waiting call re-notifies them. */
@@ -334,7 +379,8 @@ function draftOf(user: any): Draft {
     machineGroupIds: new Set(access.machineGroupIds),
     machineIds: new Set(access.machineIds),
     reminderSeconds: typeof user?.reminderSeconds === "number" ? user.reminderSeconds : 60,
-    canMuteNotifications: Boolean(user?.canMuteNotifications)
+    canMuteNotifications: Boolean(user?.canMuteNotifications),
+    companies: new Map((user?.otherCompanies ?? []).map((other: any) => [other.companyId, (other.role === "VIEWER" ? "OPERATOR" : other.role) as Role]))
   };
 }
 
@@ -379,6 +425,10 @@ function UserEditor({ user, data, onDone, onClose }: { user: any; data: any; onD
     });
   const machines: any[] = data.machines ?? [];
   const { access, missing } = accessFor(draft, machines);
+  const { session } = useAuth();
+  // The other companies this admin manages: the person can be put in those too
+  const otherCompanies: any[] = (data.managedCompanies ?? []).filter((company: any) => company.id !== session?.company?.id);
+  const signInLocked = Boolean(user?.signInLocked);
   const basicsMissing = !draft.displayName.trim() ? "Enter their name." : !draft.username.trim() ? "Enter a username." : isNew && draft.password.length < 5 ? "The password needs at least 5 characters." : !isNew && draft.password && draft.password.length < 5 ? "A new password needs at least 5 characters." : "";
   const blocker = basicsMissing || missing;
 
@@ -386,7 +436,8 @@ function UserEditor({ user, data, onDone, onClose }: { user: any; data: any; onD
     const body = {
       displayName: draft.displayName.trim(), username: draft.username.trim(), role: draft.role, access,
       ...(draft.role === "RESPONDER" && !user?.reminderFixed ? { reminderSeconds: draft.reminderSeconds, canMuteNotifications: draft.canMuteNotifications } : {}),
-      ...(draft.password ? { password: draft.password } : {})
+      ...(draft.password ? { password: draft.password } : {}),
+      ...(otherCompanies.length ? { companies: Array.from(draft.companies, ([companyId, role]) => ({ companyId, role })) } : {})
     };
     const result = isNew ? await postJson<any>("/api/admin/users", body) : await patchJson<any>(`/api/admin/users/${user.id}`, body);
     return result;
@@ -425,12 +476,13 @@ function UserEditor({ user, data, onDone, onClose }: { user: any; data: any; onD
 
         <fieldset className="cfg-fieldset">
           <legend>Sign-in</legend>
+          {signInLocked && <p className="cfg-note">This person is also in a company you don't manage, so only the master admin can change their name, username or password.</p>}
           <div className="cfg-grid2">
-            <Field label="Name"><input className="cfg-input" value={draft.displayName} onChange={(event) => set({ displayName: event.target.value })} placeholder="John Smith" autoComplete="off" /></Field>
-            <Field label="Username"><input className="cfg-input" value={draft.username} onChange={(event) => set({ username: event.target.value })} placeholder="jsmith" autoComplete="off" /></Field>
+            <Field label="Name"><input className="cfg-input" disabled={signInLocked} value={draft.displayName} onChange={(event) => set({ displayName: event.target.value })} placeholder="John Smith" autoComplete="off" /></Field>
+            <Field label="Username"><input className="cfg-input" disabled={signInLocked} value={draft.username} onChange={(event) => set({ username: event.target.value })} placeholder="jsmith" autoComplete="off" /></Field>
           </div>
           <Field label={isNew ? "Password" : "New password"} hint={isNew ? "At least 5 characters." : "Leave blank to keep their password."}>
-            <input className="cfg-input" type="password" value={draft.password} onChange={(event) => set({ password: event.target.value })} autoComplete="new-password" />
+            <input className="cfg-input" type="password" disabled={signInLocked} value={draft.password} onChange={(event) => set({ password: event.target.value })} autoComplete="new-password" />
           </Field>
         </fieldset>
 
@@ -470,6 +522,51 @@ function UserEditor({ user, data, onDone, onClose }: { user: any; data: any; onD
                 ><i /></button>
               </div>
             )}
+          </fieldset>
+        )}
+
+        {otherCompanies.length > 0 && (
+          <fieldset className="cfg-fieldset">
+            <legend>Companies</legend>
+            <p className="cfg-note">They sign in once and pick the company. Admins and managers can work in a ticked company straight away; for an operator or responder, pick their machine or department in that company.</p>
+            <div className="cfg-companies">
+              <label className="cfg-company on">
+                <input type="checkbox" checked disabled />
+                <strong>{companyDisplayName(session?.company?.name ?? "This company")}</strong>
+                <span>{draft.role ? ROLE_LABEL[draft.role] : "Role"} · as set above</span>
+              </label>
+              {otherCompanies.map((company: any) => {
+                const role = draft.companies.get(company.id);
+                const other = (user?.otherCompanies ?? []).find((entry: any) => entry.companyId === company.id);
+                const needsAccess = role && (role === "OPERATOR" || role === "RESPONDER") && !(other && other.role === role && other.hasAccess);
+                return (
+                  <label key={company.id} className={`cfg-company ${role ? "on" : ""}`}>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(role)}
+                      onChange={() => setDraft((current) => {
+                        const next = new Map(current.companies);
+                        if (next.has(company.id)) next.delete(company.id);
+                        else next.set(company.id, (current.role || "OPERATOR") as Role);
+                        return { ...current, companies: next };
+                      })}
+                    />
+                    <strong>{companyDisplayName(company.name)}</strong>
+                    {role ? (
+                      <select
+                        className="cfg-input"
+                        value={role}
+                        aria-label={`Role at ${company.name}`}
+                        onChange={(event) => { const value = event.target.value as Role; setDraft((current) => ({ ...current, companies: new Map(current.companies).set(company.id, value) })); }}
+                      >
+                        {ROLES.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
+                      </select>
+                    ) : <span>Not in this company</span>}
+                    {needsAccess && <small>Set their {role === "OPERATOR" ? "machine" : "department"} in {companyDisplayName(company.name)}.</small>}
+                  </label>
+                );
+              })}
+            </div>
           </fieldset>
         )}
 
@@ -658,62 +755,154 @@ function QuickLoginSection({ data }: { data: any }) {
 
 /* ---------- Floor: machines ---------- */
 
+/**
+ * Which company this setup is for: the one you're signed in to. Someone with more than one company (the master
+ * admin, or an admin of several) can pick another here; the page reopens in that company, on the same section.
+ */
+function CompanyField() {
+  const { session, switchCompany } = useAuth();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  if (!session) return null;
+  const companies = session.companies ?? [];
+  const choose = async (companyId: string) => {
+    if (companyId === session.company.id) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await switchCompany(companyId, { stay: true });
+    } catch (err) {
+      setError(err);
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <Field label="Company" hint={companies.length > 1 ? "Changing it opens that company's setup." : undefined}>
+        <select className="cfg-input" value={session.company.id} onChange={(event) => void choose(event.target.value)} disabled={busy || companies.length < 2}>
+          {(companies.length ? companies : [session.company]).map((company) => <option key={company.id} value={company.id}>{companyDisplayName(company.name)}</option>)}
+        </select>
+      </Field>
+      <Problem error={error} />
+    </>
+  );
+}
+
+const CLOSED_GROUPS_KEY = "pg_admin_closed_groups";
+
+function readClosedGroups() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(CLOSED_GROUPS_KEY) ?? "[]");
+    return new Set<string>(Array.isArray(saved) ? saved : []);
+  } catch {
+    return new Set<string>();
+  }
+}
+
 function MachinesSection({ data }: { data: any }) {
   const groups: any[] = data.machineGroups ?? [];
   const machines: any[] = data.machines ?? [];
   const [groupName, setGroupName] = useState("");
-  const [machine, setMachine] = useState({ name: "", code: "", machineGroupId: "" });
+  // Open and closed groups are remembered on this device
+  const [closed, setClosed] = useState<Set<string>>(readClosedGroups);
+  // The group whose "Add machine" row is open, and what's typed in it
+  const [addingTo, setAddingTo] = useState<string | null>(null);
+  const [machine, setMachine] = useState({ name: "", code: "" });
   const addGroup = useSave(() => postJson("/api/admin/machine-groups", { name: groupName.trim() }));
-  const addMachine = useSave(() => postJson("/api/admin/machines", { ...machine, name: machine.name.trim(), code: machine.code.trim() }));
+  const addMachine = useSave((machineGroupId: string) => postJson("/api/admin/machines", { name: machine.name.trim(), code: machine.code.trim(), machineGroupId }));
   const groupActive = useSave((group: any) => patchJson(`/api/admin/machine-groups/${group.id}`, { active: !group.active }));
   const groupDelete = useSave((group: any) => deleteJson(`/api/admin/machine-groups/${group.id}`));
   const machineActive = useSave((item: any) => patchJson(`/api/admin/machines/${item.id}`, { active: !item.active }));
   const machineDelete = useSave((item: any) => deleteJson(`/api/admin/machines/${item.id}`));
   const ungrouped = machines.filter((item) => !groups.some((group) => group.id === item.machineGroupId));
 
+  const setOpen = (groupId: string, open: boolean) => {
+    setClosed((current) => {
+      const next = new Set(current);
+      if (open) next.delete(groupId); else next.add(groupId);
+      try {
+        localStorage.setItem(CLOSED_GROUPS_KEY, JSON.stringify(Array.from(next)));
+      } catch {
+        // private mode: it just isn't remembered
+      }
+      return next;
+    });
+  };
+  const startAdding = (groupId: string) => {
+    setOpen(groupId, true);
+    setMachine({ name: "", code: "" });
+    addMachine.reset();
+    setAddingTo(groupId);
+  };
+
   return (
     <div className="cfg-stack">
-      <Card title="Add" meta="Machine groups are the areas on Floor Status (Press, Molding…). Every machine belongs to one.">
+      <Card title="Add a machine group" meta="Machine groups are the areas on Floor Status (Press, Molding…). Add machines to a group from its card below.">
         <div className="cfg-add-grid">
+          <div className="cfg-inline">
+            <CompanyField />
+          </div>
           <form className="cfg-inline" onSubmit={(event) => { event.preventDefault(); if (groupName.trim()) addGroup.mutate(undefined, { onSuccess: () => setGroupName("") }); }}>
-            <Field label="New machine group"><input className="cfg-input" value={groupName} onChange={(event) => setGroupName(event.target.value)} placeholder="Press" /></Field>
+            <Field label="Machine group name"><input className="cfg-input" value={groupName} onChange={(event) => setGroupName(event.target.value)} placeholder="Press" /></Field>
             <button type="submit" className="cfg-btn" disabled={!groupName.trim() || addGroup.isPending}>Add group</button>
           </form>
-          <form className="cfg-inline" onSubmit={(event) => { event.preventDefault(); addMachine.mutate(undefined, { onSuccess: () => setMachine({ name: "", code: "", machineGroupId: machine.machineGroupId }) }); }}>
-            <Field label="New machine"><input className="cfg-input" value={machine.name} onChange={(event) => setMachine({ ...machine, name: event.target.value })} placeholder="Press 5" /></Field>
-            <Field label="Code"><input className="cfg-input short" value={machine.code} onChange={(event) => setMachine({ ...machine, code: event.target.value })} placeholder="P5" /></Field>
-            <Field label="Group">
-              <select className="cfg-input" value={machine.machineGroupId} onChange={(event) => setMachine({ ...machine, machineGroupId: event.target.value })}>
-                <option value="">Pick…</option>
-                {groups.filter((group) => group.active).map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
-              </select>
-            </Field>
-            <button type="submit" className="cfg-btn" disabled={!machine.name.trim() || !machine.code.trim() || !machine.machineGroupId || addMachine.isPending}>Add machine</button>
-          </form>
         </div>
-        <Problem error={addGroup.error || addMachine.error} />
+        <Problem error={addGroup.error} />
       </Card>
 
       {groups.map((group) => {
         const list = machines.filter((item) => item.machineGroupId === group.id).sort((a, b) => naturalSort.compare(a.name, b.name));
+        const open = !closed.has(group.id);
+        const adding = addingTo === group.id;
+        const bodyId = `group-${group.id}`;
         return (
-          <Card
-            key={group.id}
-            title={group.name}
-            meta={`${list.filter((item) => item.active).length} of ${list.length} machines on`}
-            actions={<><Status active={group.active} /><RowActions active={group.active} onToggle={() => groupActive.mutate(group)} onDelete={() => groupDelete.mutate(group)} deleteLabel={`Delete the ${group.name} group? Only possible once it has no machines.`} /></>}
-          >
-            <ul className="cfg-list grid">
-              {list.map((item) => (
-                <li key={item.id} className={`cfg-row ${item.active ? "" : "inactive"}`}>
-                  <span className="cfg-row-main"><strong>{item.name}</strong><small>{item.code}</small></span>
-                  {!item.active && <span className="cfg-badge off">Off</span>}
-                  <RowActions active={item.active} onToggle={() => machineActive.mutate(item)} onDelete={() => machineDelete.mutate(item)} deleteLabel={`Delete ${item.name}? Turn it off instead if it has call history.`} />
-                </li>
-              ))}
-              {list.length === 0 && <li className="cfg-empty">No machines in this group yet.</li>}
-            </ul>
-          </Card>
+          <section key={group.id} className={`cfg-card ${open ? "" : "collapsed"}`}>
+            <header className="cfg-card-head">
+              <div className="cfg-collapse-head">
+                <h2>
+                  <button type="button" className="cfg-collapse" aria-expanded={open} aria-controls={bodyId} onClick={() => setOpen(group.id, !open)}>
+                    <ChevronRightIcon aria-hidden="true" />
+                    {group.name}
+                  </button>
+                </h2>
+                <p>{`${list.filter((item) => item.active).length} of ${list.length} machines on`}</p>
+              </div>
+              <div className="cfg-card-actions">
+                <button type="button" className="cfg-btn" onClick={() => startAdding(group.id)}><PlusIcon aria-hidden="true" />Add machine</button>
+                <Status active={group.active} />
+                <RowActions active={group.active} onToggle={() => groupActive.mutate(group)} onDelete={() => groupDelete.mutate(group)} deleteLabel={`Delete the ${group.name} group? Only possible once it has no machines.`} />
+              </div>
+            </header>
+            {open && (
+              <div id={bodyId}>
+                {adding && (
+                  <form
+                    className="cfg-inline cfg-group-add"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      if (machine.name.trim() && machine.code.trim()) addMachine.mutate(group.id, { onSuccess: () => setMachine({ name: "", code: "" }) });
+                    }}
+                  >
+                    <Field label={`New machine in ${group.name}`}><input className="cfg-input" autoFocus value={machine.name} onChange={(event) => setMachine({ ...machine, name: event.target.value })} placeholder="Press 5" /></Field>
+                    <Field label="Code"><input className="cfg-input short" value={machine.code} onChange={(event) => setMachine({ ...machine, code: event.target.value })} placeholder="P5" /></Field>
+                    <button type="submit" className="cfg-btn primary" disabled={!machine.name.trim() || !machine.code.trim() || addMachine.isPending}>{addMachine.isPending ? "Adding…" : "Add"}</button>
+                    <button type="button" className="cfg-btn" onClick={() => setAddingTo(null)}>Done</button>
+                    <Problem error={addMachine.error} />
+                  </form>
+                )}
+                <ul className="cfg-list grid">
+                  {list.map((item) => (
+                    <li key={item.id} className={`cfg-row ${item.active ? "" : "inactive"}`}>
+                      <span className="cfg-row-main"><strong>{item.name}</strong><small>{item.code}</small></span>
+                      {!item.active && <span className="cfg-badge off">Off</span>}
+                      <RowActions active={item.active} onToggle={() => machineActive.mutate(item)} onDelete={() => machineDelete.mutate(item)} deleteLabel={`Delete ${item.name}? Turn it off instead if it has call history.`} />
+                    </li>
+                  ))}
+                  {list.length === 0 && <li className="cfg-empty">No machines in this group yet.</li>}
+                </ul>
+              </div>
+            )}
+          </section>
         );
       })}
       {ungrouped.length > 0 && (
@@ -722,60 +911,6 @@ function MachinesSection({ data }: { data: any }) {
         </Card>
       )}
       <Problem error={groupActive.error || groupDelete.error || machineActive.error || machineDelete.error} />
-    </div>
-  );
-}
-
-/* ---------- Floor: pagers ---------- */
-
-function PagersSection({ data }: { data: any }) {
-  const departments: any[] = data.departments ?? [];
-  const pagers: any[] = data.pagerDevices ?? [];
-  const [pager, setPager] = useState({ name: "", departmentId: "" });
-  const [token, setToken] = useState("");
-  const create = useSave(() => postJson<any>("/api/admin/pager-devices", pager));
-  const rotate = useSave((id: string) => patchJson<any>(`/api/admin/pager-devices/${id}`, { rotate: true }));
-  const setActive = useSave((item: any) => patchJson(`/api/admin/pager-devices/${item.id}`, { active: !item.active }));
-  const remove = useSave((item: any) => deleteJson(`/api/admin/pager-devices/${item.id}`));
-  return (
-    <div className="cfg-stack">
-      <Card title="Add a pager" meta="An M5 pager answers calls for one department. Its token is shown once.">
-        <form className="cfg-inline" onSubmit={(event) => { event.preventDefault(); create.mutate(undefined, { onSuccess: (result: any) => { setToken(result?.data?.rawToken ?? ""); setPager({ name: "", departmentId: "" }); } }); }}>
-          <Field label="Name"><input className="cfg-input" value={pager.name} onChange={(event) => setPager({ ...pager, name: event.target.value })} placeholder="Maintenance pager 1" /></Field>
-          <Field label="Department">
-            <select className="cfg-input" value={pager.departmentId} onChange={(event) => setPager({ ...pager, departmentId: event.target.value })}>
-              <option value="">Pick…</option>
-              {departments.filter((d) => d.active).map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
-            </select>
-          </Field>
-          <button type="submit" className="cfg-btn" disabled={!pager.name.trim() || !pager.departmentId || create.isPending}>Create pager</button>
-        </form>
-        {token && (
-          <div className="cfg-token">
-            <strong>Token, shown once</strong>
-            <code>{token}</code>
-            <span>Put it in CONFIG_PAGER_TOKEN on the device.</span>
-          </div>
-        )}
-        <Problem error={create.error} />
-      </Card>
-      <Card title="Pagers" meta={`${pagers.length} pager${pagers.length === 1 ? "" : "s"}`}>
-        <ul className="cfg-list">
-          {pagers.map((item) => (
-            <li key={item.id} className={`cfg-row ${item.active ? "" : "inactive"}`}>
-              {item.department && <TeamIcon department={item.department} size="sm" />}
-              <span className="cfg-row-main"><strong>{item.name}</strong><small>{item.department?.name} · {item.tokenFingerprint}</small></span>
-              <Status active={item.active && item.department?.active} />
-              <span className="cfg-row-actions">
-                <button type="button" className="cfg-link" onClick={() => rotate.mutate(item.id, { onSuccess: (result: any) => setToken(result?.data?.rawToken ?? "") })}>New token</button>
-              </span>
-              <RowActions active={item.active} onToggle={() => setActive.mutate(item)} onDelete={() => remove.mutate(item)} />
-            </li>
-          ))}
-          {pagers.length === 0 && <li className="cfg-empty">No pagers yet.</li>}
-        </ul>
-        <Problem error={rotate.error || setActive.error || remove.error} />
-      </Card>
     </div>
   );
 }
@@ -840,6 +975,7 @@ function DepartmentsSection({ data }: { data: any }) {
   return (
     <div className="cfg-split narrow">
       <Card title="Departments" meta="The teams machines call.">
+        <div className="cfg-toolbar"><CompanyField /></div>
         <ul className="cfg-list">
           {departments.map((item) => (
             <li key={item.id}>
@@ -1021,7 +1157,6 @@ function formatDuration(seconds: number) {
 function StatusSection() {
   const status = useQuery({ queryKey: ["admin-status"], queryFn: () => api<any>("/api/admin/status"), refetchInterval: 30_000 });
   const data = status.data?.data;
-  const pagers: any[] = data?.pagers ?? [];
   const metric = (label: string, value: ReactNode, detail?: ReactNode) => (
     <div className="cfg-metric"><span>{label}</span><strong>{value}</strong>{detail && <small>{detail}</small>}</div>
   );
@@ -1043,20 +1178,155 @@ function StatusSection() {
           </div>
         )}
       </Card>
-      {data && (
-        <Card title="Pagers" meta={`${pagers.filter((p) => p.status === "online").length} of ${pagers.length} online`}>
-          <ul className="cfg-list">
-            {pagers.map((pager) => (
-              <li key={pager.id} className="cfg-row">
-                <span className="cfg-row-main"><strong>{pager.name}</strong><small>{pager.departmentName} · {pager.lastSeenAt ? `seen ${new Date(pager.lastSeenAt).toLocaleString()}` : "never seen"}</small></span>
-                <span className={`cfg-badge ${pager.status === "online" ? "on" : pager.status === "recent" ? "warn" : "off"}`}>{pager.status}</span>
-              </li>
-            ))}
-            {pagers.length === 0 && <li className="cfg-empty">No pagers.</li>}
-          </ul>
-        </Card>
-      )}
     </div>
+  );
+}
+
+/* ---------- All companies (master admin only) ---------- */
+
+const EMPTY_COMPANY = { name: "", adminName: "", adminUsername: "", adminPassword: "" };
+
+function CompaniesSection() {
+  const { session, switchCompany, refresh } = useAuth();
+  const queryClient = useQueryClient();
+  const companies = useQuery({ queryKey: ["platform-companies"], queryFn: () => api<any>("/api/platform/companies", { cache: "no-store" }) });
+  const [form, setForm] = useState(EMPTY_COMPANY);
+  const [added, setAdded] = useState("");
+  const [opening, setOpening] = useState("");
+  const [openError, setOpenError] = useState<unknown>(null);
+  const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
+  // The company list in the sidebar switcher comes with the session, so it is refreshed too
+  const reload = () => Promise.all([queryClient.invalidateQueries({ queryKey: ["platform-companies"] }), queryClient.invalidateQueries({ queryKey: ["platform-people"] }), refresh()]);
+  const add = useMutation({
+    mutationFn: () => postJson<any>("/api/platform/companies", {
+      name: form.name.trim(),
+      admin: { displayName: form.adminName.trim(), username: form.adminUsername.trim(), password: form.adminPassword }
+    }),
+    onSuccess: () => {
+      setAdded(`${form.name.trim()} was added. Its admin can sign in as "${form.adminUsername.trim().toLowerCase()}".`);
+      setForm(EMPTY_COMPANY);
+      return reload();
+    }
+  });
+  const setActive = useMutation({
+    mutationFn: (company: any) => patchJson(`/api/platform/companies/${company.id}`, { active: !company.active }),
+    onSuccess: reload
+  });
+  // Renaming changes only the name people see: everyone and everything in the company stays as it is
+  const rename = useMutation({
+    mutationFn: (change: { id: string; name: string }) => patchJson(`/api/platform/companies/${change.id}`, { name: change.name.trim() }),
+    onSuccess: () => { setRenaming(null); return reload(); }
+  });
+  const open = async (companyId: string) => {
+    setOpening(companyId);
+    setOpenError(null);
+    try {
+      await switchCompany(companyId);
+    } catch (error) {
+      setOpenError(error);
+      setOpening("");
+    }
+  };
+  const list: any[] = companies.data?.data ?? [];
+  const ready = form.name.trim() && form.adminName.trim() && form.adminUsername.trim() && form.adminPassword.length >= 8;
+
+  return (
+    <div className="cfg-stack">
+      <Card title="Add a company" meta="Each company has its own machines, departments, users and calls, and can't see any other company's. Its first admin sets it up from here on.">
+        <form className="cfg-add-grid" onSubmit={(event) => { event.preventDefault(); setAdded(""); if (ready) add.mutate(); }}>
+          <div className="cfg-inline">
+            <Field label="Company name"><input className="cfg-input" value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} placeholder="StarPak" /></Field>
+          </div>
+          <div className="cfg-inline">
+            <Field label="Its admin's name"><input className="cfg-input" value={form.adminName} onChange={(event) => setForm({ ...form, adminName: event.target.value })} placeholder="Jane Smith" /></Field>
+            <Field label="Username" hint="Usernames are shared by all companies, so pick one nobody has."><input className="cfg-input" value={form.adminUsername} onChange={(event) => setForm({ ...form, adminUsername: event.target.value })} placeholder="starpak.admin" autoComplete="off" /></Field>
+            <Field label="Password" hint="At least 8 characters."><input className="cfg-input" type="password" value={form.adminPassword} onChange={(event) => setForm({ ...form, adminPassword: event.target.value })} autoComplete="new-password" /></Field>
+          </div>
+          <div className="cfg-card-foot">
+            <Problem error={add.error} />
+            {added && <p className="cfg-note" role="status">{added}</p>}
+            <button type="submit" className="cfg-btn primary" disabled={!ready || add.isPending}>{add.isPending ? "Adding…" : "Add company"}</button>
+          </div>
+        </form>
+      </Card>
+
+      <Card title="Companies" meta={companies.isError ? "Companies couldn't be loaded." : `${list.filter((company) => company.active).length} of ${list.length} on. Open one to set it up: you work in it as its admin.`}>
+        <ul className="cfg-list">
+          {list.map((company) => {
+            const here = company.id === session?.company.id;
+            return (
+              <li key={company.id} className={`cfg-row ${company.active ? "" : "inactive"}`}>
+                {renaming?.id === company.id ? (
+                  <form className="cfg-inline cfg-rename" onSubmit={(event) => { event.preventDefault(); if (renaming?.name.trim()) rename.mutate({ id: company.id, name: renaming.name }); }}>
+                    <input className="cfg-input" value={renaming?.name ?? ""} onChange={(event) => setRenaming({ id: company.id, name: event.target.value })} aria-label={`New name for ${company.name}`} autoFocus />
+                    <button type="submit" className="cfg-btn primary" disabled={!renaming?.name.trim() || renaming?.name.trim() === company.name || rename.isPending}>{rename.isPending ? "Saving…" : "Save"}</button>
+                    <button type="button" className="cfg-btn" onClick={() => { setRenaming(null); rename.reset(); }}>Cancel</button>
+                  </form>
+                ) : (<>
+                <span className="cfg-row-main">
+                  <strong>{company.name}</strong>
+                  <small>
+                    {company.users} active users · {company.machines} active machines · {company.departments} active departments
+                    {company.ownLinksOnly ? "" : " · uses this server's Teams, work-order and external API links"}
+                  </small>
+                </span>
+                {!company.active && <span className="cfg-badge off">Off</span>}
+                <span className="cfg-row-actions">
+                  {company.active && !here && <button type="button" className="cfg-link" onClick={() => void open(company.id)} disabled={Boolean(opening)}>{opening === company.id ? "Opening…" : "Open"}</button>}
+                  {!here && (
+                    <button
+                      type="button"
+                      className={`cfg-link ${company.active ? "danger" : ""}`}
+                      onClick={() => (company.active ? window.confirm(`Turn off ${company.name}? Everyone in it is signed out and can't sign in until it's turned back on. Nothing is deleted.`) : true) && setActive.mutate(company)}
+                      disabled={setActive.isPending}
+                    >{company.active ? "Turn off" : "Turn on"}</button>
+                  )}
+                  <button type="button" className="cfg-link" onClick={() => { rename.reset(); setRenaming({ id: company.id, name: company.name }); }}>Rename</button>
+                </span>
+                </>)}
+              </li>
+            );
+          })}
+          {companies.isLoading && <li className="cfg-empty">Loading…</li>}
+        </ul>
+        <Problem error={setActive.error || openError || rename.error} />
+      </Card>
+
+      <PeopleCard />
+    </div>
+  );
+}
+
+/** The master admin: everyone, and which companies they're in with what role. Changes are made in each company's Users. */
+function PeopleCard() {
+  const people = useQuery({ queryKey: ["platform-people"], queryFn: () => api<any>("/api/platform/people", { cache: "no-store" }) });
+  const [search, setSearch] = useState("");
+  const list: any[] = (people.data?.data ?? [])
+    .filter((person: any) => !search.trim() || `${person.displayName} ${person.username} ${person.companies.map((company: any) => company.name).join(" ")}`.toLowerCase().includes(search.trim().toLowerCase()))
+    .sort((a: any, b: any) => Number(b.active) - Number(a.active) || naturalSort.compare(a.displayName, b.displayName));
+  return (
+    <Card title="People" meta={people.isError ? "People couldn't be loaded." : "Everyone, and the companies they're in. To change someone, open the company and use Users."}>
+      <div className="cfg-toolbar">
+        <input className="cfg-input" type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search by name or company" aria-label="Search people" />
+      </div>
+      <ul className="cfg-list">
+        {list.map((person: any) => (
+          <li key={person.id} className={`cfg-row ${person.active ? "" : "inactive"}`}>
+            <span className="cfg-row-main">
+              <strong>{person.displayName} <small>@{person.username}</small></strong>
+              <span className="cfg-people-tags">
+                {person.companies.map((company: any) => (
+                  <span key={company.id} className={`cfg-role ${company.role.toLowerCase()}`}>{companyDisplayName(company.name)} · {ROLE_LABEL[company.role] ?? company.role}</span>
+                ))}
+              </span>
+            </span>
+            {!person.active && <span className="cfg-badge off">Off</span>}
+          </li>
+        ))}
+        {people.isLoading && <li className="cfg-empty">Loading…</li>}
+        {!people.isLoading && list.length === 0 && <li className="cfg-empty">{search ? "Nobody matches." : "No people yet."}</li>}
+      </ul>
+    </Card>
   );
 }
 

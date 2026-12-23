@@ -15,3 +15,8 @@ export function dateInputValue(date: Date) {
 export function classNames(...values: Array<string | false | null | undefined>) {
   return values.filter(Boolean).join(" ");
 }
+
+/** How a company's name is shown. */
+export function companyDisplayName(name: string) {
+  return name === "Five Star Demo" ? "Five Star" : name;
+}

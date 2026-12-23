@@ -23,15 +23,6 @@ type IncludedAlert = Prisma.AndonAlertGetPayload<{
   };
 }>;
 
-type IncludedPagerAlert = Prisma.AndonAlertGetPayload<{
-  include: {
-    machine: true;
-    department: true;
-    issueType: true;
-    command: true;
-  };
-}>;
-
 export function actionAvailable(alert: { status: AlertStatus | string }) {
   if (alert.status === "OPEN") return "acknowledge";
   if (alert.status === "ACKNOWLEDGED" || alert.status === "ARRIVED") return "resolve";
@@ -78,15 +69,6 @@ export function includeAlert() {
       take: 20,
       include: { user: { select: { id: true, username: true, displayName: true } } }
     }
-  };
-}
-
-export function includePagerAlert() {
-  return {
-    machine: true,
-    department: true,
-    issueType: true,
-    command: true
   };
 }
 
@@ -183,47 +165,6 @@ export function serializeAlert(alert: IncludedAlert) {
       note: event.note,
       createdAt: event.createdAt
     }))
-  };
-}
-
-export function serializePagerAlert(alert: IncludedPagerAlert) {
-  const issueName = alert.issueType?.name ?? "General help";
-  return {
-    id: alert.id,
-    command_id: alert.commandId,
-    command_label: alertCommandLabel(alert),
-    machine: {
-      id: alert.machine.id,
-      name: alert.machine.name,
-      machine_code: alert.machine.code,
-      code: alert.machine.code
-    },
-    department: {
-      id: alert.department.id,
-      name: alert.department.name
-    },
-    issue_category: {
-      id: alert.department.id,
-      name: alert.department.name
-    },
-    issue_problem: alert.issueType ? {
-      id: alert.issueType.id,
-      name: alert.issueType.name
-    } : {
-      id: null,
-      name: "General help"
-    },
-    issue_text: `${alert.department.name} / ${issueName}`,
-    display_message: alert.displayMessage ?? alert.operatorNote ?? "",
-    status: alert.status,
-    status_label: statusLabel(alert.status),
-    action_available: actionAvailable(alert),
-    responder_name_text: alert.responderNameText ?? "",
-    responder_name: alert.responderNameText ?? "",
-    elapsed_seconds: elapsedSeconds(activeTimerStartedAt(alert)),
-    active_timer_started_at: activeTimerStartedAt(alert),
-    active_timer_stage: activeTimerStage(alert),
-    priority: alert.priority
   };
 }
 

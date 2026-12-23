@@ -56,7 +56,7 @@ function notesOf(alert: Alert): Note[] {
   return ((alert.events ?? []) as Note[]).filter((event) => event?.note);
 }
 
-/** Accepted by me: by user id when the API has it, else by name (pager accepts carry only a name). */
+/** Accepted by me: by user id when the API has it, else by name (older calls accepted on a pager carry only a name). */
 function acceptedByMe(alert: Alert, userId: string, displayName: string) {
   if (alert.status === "OPEN") return false;
   if (alert.acknowledgedByUserId) return alert.acknowledgedByUserId === userId;

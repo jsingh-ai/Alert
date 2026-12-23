@@ -1,5 +1,6 @@
 import { config } from "../config.js";
 import { prisma } from "../db.js";
+import { usesServerLinks } from "./companyLinks.js";
 import { acceptedByName } from "./workOrders.js";
 
 type DepartmentWebhookKey = keyof typeof config.powerAutomateWebhookUrls;
@@ -43,11 +44,13 @@ function envLinkFor(departmentName: string) {
 export async function teamsTargetFor(departmentId: string) {
   const row = await prisma.department.findUnique({
     where: { id: departmentId },
-    select: { name: true, teamsEnabled: true, teamsLink: { select: { webhookUrl: true } } }
+    select: { name: true, companyId: true, teamsEnabled: true, teamsLink: { select: { webhookUrl: true } } }
   });
   if (!row) return null;
   const own = row.teamsLink?.webhookUrl ?? "";
-  return { name: row.name, enabled: row.teamsEnabled, url: own || envLinkFor(row.name), ownLink: Boolean(own) };
+  // A company added from Admin -> Companies never falls back to the server's links: they post to the first company's Teams
+  const fallback = own ? "" : (await usesServerLinks(row.companyId)) ? envLinkFor(row.name) : "";
+  return { name: row.name, enabled: row.teamsEnabled, url: own || fallback, ownLink: Boolean(own) };
 }
 
 export async function triggerPowerAutomate(payload: unknown) {
@@ -60,7 +63,8 @@ export async function triggerPowerAutomate(payload: unknown) {
     console.log(`[PowerAutomate] Not sent: Teams updates are off for ${target.name}.`);
     return { status: 0, statusText: "not sent", body: "", skipped: true };
   }
-  const webhookUrl = target ? target.url : envLinkFor(String(info.departmentName ?? ""));
+  // A department that no longer exists sends nothing (its company may not use the server links)
+  const webhookUrl = target ? target.url : departmentId ? "" : envLinkFor(String(info.departmentName ?? ""));
   const label = target ? `${target.name} (${target.ownLink ? "its own link" : "the server's link"})` : "default";
 
   if (!webhookUrl) {
@@ -143,7 +147,7 @@ export async function triggerAlertAcknowledged(input: {
   responderName: string;
   acknowledgedAt: Date;
   acknowledgeSeconds: number;
-  source: "WEB" | "PAGER";
+  source: "WEB";
 }) {
   const machineLabel = input.machineCode
     ? `${input.machineName} (${input.machineCode})`
@@ -188,7 +192,7 @@ export async function triggerAlertResolved(input: {
   workType?: string | null;
   comment: string | null;
   resolvedAt: Date;
-  source: "WEB" | "PAGER";
+  source: "WEB";
 }) {
   const comment = input.comment?.trim();
   // "Ali Taha's comment": the technician who accepted the call writes the comment (whoever presses resolve may be a shared login)

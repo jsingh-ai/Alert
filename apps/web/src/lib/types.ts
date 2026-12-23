@@ -4,8 +4,10 @@ export type AlertStatus = "OPEN" | "ACKNOWLEDGED" | "ARRIVED" | "RESOLVED" | "CA
 export type NavItem = { id: string; label: string; path: string; icon: string };
 
 export type Session = {
-  user: { id: string; username: string; displayName: string };
+  user: { id: string; username: string; displayName: string; isMasterAdmin?: boolean };
   company: { id: string; name: string; slug: string };
+  /** The companies this person can switch to (every company for the master admin). */
+  companies?: Array<{ id: string; name: string; slug: string }>;
   membership: { id: string; role: Role; scopes: any[] };
   departments: any[];
   machines: any[];

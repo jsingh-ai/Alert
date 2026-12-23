@@ -3,7 +3,8 @@ import type { CSSProperties, ReactNode } from "react";
 import { useAuth } from "../lib/auth";
 import { useTheme } from "../lib/theme";
 import { DepartmentIcon } from "./DepartmentBadge";
-import { MoonIcon, MoreIcon, SignOutIcon, SunIcon } from "./icons";
+import { LayersIcon, MoonIcon, MoreIcon, SignOutIcon, SunIcon } from "./icons";
+import { companyDisplayName } from "../lib/format";
 import fiveStarLogo from "../assets/logos/five-star-logo.svg";
 import fiveStarLogoWhite from "../assets/logos/five-star-logo-white.svg";
 import "../styles/suite.css";
@@ -104,9 +105,20 @@ export function OfflineNotice({ lastGood, what = "Calls" }: { lastGood: number; 
 
 /** Station menu: theme and sign out, plus page-specific items (rendered with a `close` callback). */
 export function SuiteMenu({ label = "Station menu", signOutLabel = "Sign out", items }: { label?: string; signOutLabel?: string; items?: (close: () => void) => ReactNode }) {
-  const { logout } = useAuth();
+  const { logout, session, switchCompany } = useAuth();
   const { theme, toggle } = useTheme();
   const [open, setOpen] = useState(false);
+  const [switching, setSwitching] = useState(false);
+  const otherCompanies = (session?.companies ?? []).filter((company) => company.id !== session?.company.id);
+  const switchTo = async (companyId: string) => {
+    setSwitching(true);
+    try {
+      await switchCompany(companyId);
+    } catch (err) {
+      window.alert(err instanceof Error && err.message ? err.message : "That company couldn't be opened.");
+      setSwitching(false);
+    }
+  };
   const trigger = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const close = () => {
@@ -141,6 +153,13 @@ export function SuiteMenu({ label = "Station menu", signOutLabel = "Sign out", i
               {theme === "dark" ? "Light mode" : "Dark mode"}
             </button>
             {items?.(close)}
+            {/* Someone in more than one company moves to another here (full-screen pages have no sidebar) */}
+            {otherCompanies.map((company) => (
+              <button type="button" key={company.id} onClick={() => void switchTo(company.id)} disabled={switching}>
+                <LayersIcon />
+                Switch to {companyDisplayName(company.name)}
+              </button>
+            ))}
             <button type="button" className="danger" onClick={logout}>
               <SignOutIcon />
               {signOutLabel}
