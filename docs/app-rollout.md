@@ -5,8 +5,6 @@ ProcessGuard is an installable web app (PWA). Once it is served over HTTPS, Edge
 opens in its own window with the ProcessGuard icon, and an installed copy still opens while the
 server restarts.
 
-Nothing below changes the M5 pagers or the Teams bridge.
-
 > Examples use `andon.fivestar.local` as the hostname and `192.168.26.2` as the server. Replace
 > both with your real values.
 
@@ -27,7 +25,7 @@ Nothing below changes the M5 pagers or the Teams bridge.
 2. [Get a certificate](#2-certificate)
 3. [Put HTTPS in front of the app](#3-https-in-front-of-the-app)
 4. [Update `.env` and restart](#4-update-env-and-restart)
-5. [Keep port 5003 for pagers](#5-keep-port-5003-for-pagers)
+5. [Port 5003](#5-port-5003)
 6. [Check it from one PC](#6-check-it-from-one-pc)
 7. [Install on devices](#7-install-on-devices)
 8. [Retire the old address](#8-retire-the-old-address)
@@ -166,19 +164,11 @@ Keep `HOST=0.0.0.0` and `PORT=5003`. Then restart:
 Restart-Service ProcessGuardAndon
 ```
 
-## 5. Keep port 5003 for pagers
+## 5. Port 5003
 
-The M5 pagers call `http://192.168.26.2:5003` (`PAGER_API_BASE_URL` in the firmware) and cannot use
-HTTPS without a firmware change. **Do not close port 5003.**
-
-Once the browser rollout is finished, you can narrow the existing 5003 firewall rule to the pager
-addresses or subnet (and the server itself):
-
-```powershell
-Set-NetFirewallRule -DisplayName "ProcessGuard Andon 5003" -RemoteAddress 192.168.26.0/24
-```
-
-The Teams bridge talks to `http://127.0.0.1:5003` on the server and is not affected.
+The HTTPS proxy reaches the app on the server itself (`127.0.0.1:5003`), so it does not need port
+5003 open to the network. Devices still using the old `http://192.168.26.2:5003` address do, so
+**leave the 5003 firewall rule as it is until every device uses the HTTPS address** (step 8).
 
 ## 6. Check it from one PC
 
@@ -238,7 +228,7 @@ Safari -> open the address -> **Share** -> **Add to Home Screen**.
 When every device uses the HTTPS address:
 
 1. Remove `http://192.168.26.2:5003` from `CORS_ORIGIN` and restart the service.
-2. Narrow the 5003 firewall rule to pagers only (step 5).
+2. Remove the 5003 firewall rule, or narrow it to the server itself, so the app is only reached over HTTPS.
 3. Update bookmarks, shortcuts and any printed QR codes.
 
 ## 9. Call notifications on phones
@@ -304,7 +294,7 @@ address keeps working throughout, as long as it is still listed in `CORS_ORIGIN`
 | "CORS origin not allowed" or sign-in fails on the new address | The HTTPS address is missing from `CORS_ORIGIN`. Add it and restart. |
 | Station signed out or forgot its machine | Expected once per device after moving to the new address. If it keeps happening, the browser is clearing its data (kiosk mode, private window, cleanup policy). |
 | Still showing the previous version after a deploy | Close the app window and open it again. The new version loads on the next open. |
-| Pagers stopped working | Port 5003 was closed or narrowed too far. See step 5. |
+| A device on the old `http://...:5003` address stopped working | The 5003 firewall rule was removed before that device moved to the HTTPS address. See step 5. |
 | No notifications bell or card on Team Calls | The page isn't on `https://`, the keys aren't in `.env` (step 9), or this is an iPhone in a Safari tab (add it to the Home Screen first). |
 | Bell is greyed out | Notifications are blocked for this site: the phone's Settings -> Notifications (iPhone: the ProcessGuard app; Android: Chrome -> the site). |
 | Turned on but nothing arrives | Check the server log for "push to ... failed". Usually outbound 443 to the push service is blocked (step 9). |

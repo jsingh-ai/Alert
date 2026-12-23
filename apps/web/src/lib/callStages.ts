@@ -4,7 +4,7 @@ import type { Alert, CommandGroup } from "./types";
  * A call has two live stages; the operator closes it at the machine once it's fixed:
  *   waiting   called, no team has accepted it yet        (red)
  *   accepted  a responder accepted it and is handling it  (amber)
- * Older calls marked "arrived" (pagers can still send it) count as accepted.
+ * Older calls marked "arrived" (from the pagers this app used to have) count as accepted.
  */
 export type CallStage = "waiting" | "accepted";
 

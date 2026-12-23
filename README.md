@@ -7,7 +7,7 @@ ProcessGuard Andon is a modern internal manufacturing command and live alert sys
 Operator presses one command button
 -> the command can create alerts for multiple departments
 -> each department page sees only its own work
--> each physical M5 pager receives only its own department alerts
+-> each responder's phone gets only its own department's calls
 -> managers see the command grouped in a split-screen live floor card
 ```
 
@@ -20,15 +20,6 @@ The app is intentionally not a copy of the old `/andon/...` path structure. The 
 /floor
 /reports
 /admin
-```
-
-The old pager paths are kept for compatibility with your current `app_main.c` firmware:
-
-```text
-GET  /api/andon/pager/alerts/active
-POST /api/andon/pager/alerts/:id/acknowledge
-POST /api/andon/pager/alerts/:id/arrive
-POST /api/andon/pager/alerts/:id/resolve
 ```
 
 ## Tech stack
@@ -73,10 +64,6 @@ Targets:
   Supervisor / Material clear
 ```
 
-### Pager device
-
-A physical M5 pager scoped to one company and one department. It authenticates with a bearer token. The raw token is shown once during creation or rotation.
-
 ## Demo users created by seed
 
 Run `npm run db:seed`, then use these logins:
@@ -89,13 +76,6 @@ Run `npm run db:seed`, then use these logins:
 | quality | quality123 | Quality responder |
 | supervisor | supervisor123 | Supervisor responder |
 | viewer | viewer123 | Viewer |
-
-Demo pager tokens:
-
-| Department | Token |
-|---|---|
-| Quality | `demo-quality-pager-token` |
-| Supervisor | `demo-supervisor-pager-token` |
 
 ## Windows Datacenter VM with PostgreSQL
 
@@ -241,7 +221,6 @@ npm run db:seed
 - Press and Packaging machine groups.
 - Quality and Supervisor departments.
 - Call Quality, Call Supervisor, and Material Clear quick commands.
-- Demo pager tokens.
 - A PostgreSQL partial unique index that prevents duplicate active alerts for the same machine and department.
 
 If this is an existing database that was already created with `npm run db:push`, do not blindly baseline migrations. First back up the database, confirm the live schema already matches the initial migration, then baseline the initial migration once:
@@ -373,7 +352,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\windows\deploy-update.ps1 -Sk
 
 ### 12. Clear demo alert or chat data
 
-Use this only when you want to reset presentation/test data while keeping users, machines, departments, channels, channel access, and pager setup.
+Use this only when you want to reset presentation/test data while keeping users, machines, departments, channels and channel access.
 
 Clear alert history only:
 
@@ -496,66 +475,6 @@ npm run install:fresh
 
 Use Node.js 22 or newer. Node 20 may install with warnings, but it is below the declared supported runtime.
 
-## M5 pager firmware settings
-
-Pager Wi-Fi credentials, API URL, and bearer tokens are not stored in `app_main.c`. Create a local ignored secrets header before flashing:
-
-```powershell
-Copy-Item pager\pager_secrets.example.h pager\pager_secrets.h
-notepad pager\pager_secrets.h
-```
-
-Set these values in `pager/pager_secrets.h`:
-
-```c
-#define PAGER_WIFI_SSID "YOUR_WIFI_SSID"
-#define PAGER_WIFI_PASSWORD "YOUR_WIFI_PASSWORD"
-#define PAGER_API_BASE_URL "http://192.168.26.2:5003"
-#define PAGER_TOKEN_VALUE "PASTE_PAGER_TOKEN_SHOWN_ONCE_IN_ADMIN"
-#define PAGER_RESPONDER_NAME_VALUE "Quality"
-```
-
-`pager/pager_secrets.h` is ignored by git. Do not commit real Wi-Fi credentials, API URLs for private networks, or pager tokens.
-
-Generate production pager tokens in:
-
-```text
-Admin Setup -> Pagers
-```
-
-Then paste the raw token into the device configuration. The raw token is only shown once.
-
-## Pager API fields
-
-The pager API returns these compatibility fields for the current M5 firmware:
-
-```text
-machine.name
-machine.machine_code
-issue_category.name
-issue_problem.name
-status
-status_label
-action_available
-responder_name_text
-elapsed_seconds
-```
-
-It also returns these fields for newer firmware screens:
-
-```text
-command_id
-command_label
-department.name
-issue_text
-display_message
-priority
-active_timer_started_at
-active_timer_stage
-```
-
-`elapsed_seconds` follows the current active timer stage. For an open alert, it counts from creation. For an acknowledged alert, it counts from acknowledgement.
-
 ## Production checklist
 
 Before using this on a real plant network:
@@ -564,11 +483,10 @@ Before using this on a real plant network:
 2. Set a strong `JWT_SECRET`.
 3. Set `DEMO_MODE=false`.
 4. Review Quick Login in Admin Setup -> Settings and disable any role buttons you do not want.
-5. Generate real pager tokens and remove demo tokens if desired.
-6. Use HTTPS or keep the app on a protected local network/VPN. HTTPS is also what lets people install ProcessGuard as an app: see [docs/app-rollout.md](docs/app-rollout.md).
-7. Rotate any Wi-Fi passwords or bearer tokens that were previously pasted into shared code.
-8. Back up PostgreSQL.
-9. Run the app as a scheduled task or service account.
+5. Use HTTPS or keep the app on a protected local network/VPN. HTTPS is also what lets people install ProcessGuard as an app: see [docs/app-rollout.md](docs/app-rollout.md).
+6. Rotate any Wi-Fi passwords or bearer tokens that were previously pasted into shared code.
+7. Back up PostgreSQL.
+8. Run the app as a scheduled task or service account.
 
 ## Troubleshooting
 
@@ -608,28 +526,3 @@ Then add the firewall rule:
 ```powershell
 New-NetFirewallRule -DisplayName "ProcessGuard Andon 5003" -Direction Inbound -Protocol TCP -LocalPort 5003 -Action Allow
 ```
-
-### Pager says auth failed
-
-Check that the device has the exact raw token from Admin Setup -> Pagers or one of the demo tokens. The app stores only token hashes, so you cannot recover old raw tokens. Rotate the pager token if needed.
-
-### Pager is slow to show new alerts
-
-Your firmware polls every 15 seconds when there are no active alerts. Reduce this line in firmware for faster response:
-
-```c
-#define POLL_EMPTY_MS 3000
-```
-
-For the next hardware iteration, use MQTT or long polling as a wake-up signal and keep REST as the source-of-truth snapshot.
-
-## Microsoft Teams bridge
-
-The working standalone bridge is included in [`teams-bridge`](./teams-bridge/README.md). Its existing/default Workflow URL remains supported, with optional separate Quality, Supervisor, and Maintenance Workflow URLs. 
-The root application commands launch the bridge automatically:
-
-```powershell
-npm.cmd run dev
-```
-
-This starts the API, web application, and Teams bridge together. `npm.cmd start` similarly starts the built API and the bridge together.

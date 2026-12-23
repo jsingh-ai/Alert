@@ -16,12 +16,12 @@ import { operatorRoutes } from "./routes/operatorRoutes.js";
 import { commandRoutes } from "./routes/commandRoutes.js";
 import { alertRoutes } from "./routes/alertRoutes.js";
 import { floorRoutes } from "./routes/floorRoutes.js";
-import { pagerRoutes } from "./routes/pagerRoutes.js";
 import { reportRoutes } from "./routes/reportRoutes.js";
 import { communicationRoutes } from "./routes/communicationRoutes.js";
 import { adminRoutes } from "./routes/adminRoutes.js";
 import { pushRoutes } from "./routes/pushRoutes.js";
 import { externalRoutes } from "./routes/externalRoutes.js";
+import { platformRoutes } from "./routes/platformRoutes.js";
 import { startCallReminders } from "./services/push.js";
 
 // Company networks often inspect HTTPS with their own certificate. Windows already trusts it, Node doesn't:
@@ -115,12 +115,12 @@ await app.register(operatorRoutes);
 await app.register(commandRoutes);
 await app.register(alertRoutes);
 await app.register(floorRoutes);
-await app.register(pagerRoutes);
 await app.register(reportRoutes);
 await app.register(communicationRoutes);
 await app.register(adminRoutes);
 await app.register(pushRoutes);
 await app.register(externalRoutes);
+await app.register(platformRoutes);
 
 if (config.serveWeb) {
   const webDist = path.resolve(__dirname, "../../web/dist");

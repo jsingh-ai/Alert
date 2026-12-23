@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import dotenv from "dotenv";
 import bcrypt from "bcryptjs";
 import { PrismaClient, Priority, Role, ScopeType } from "@prisma/client";
@@ -6,14 +5,6 @@ import { PrismaClient, Priority, Role, ScopeType } from "@prisma/client";
 dotenv.config();
 
 const prisma = new PrismaClient();
-
-function tokenHash(token: string) {
-  return createHash("sha256").update(token).digest("hex");
-}
-
-function tokenFingerprint(token: string) {
-  return `${token.slice(0, 6)}...${token.slice(-4)}`;
-}
 
 async function user(username: string, displayName: string, role: Role, companyId: string, password = `${username}123`) {
   const passwordHash = await bcrypt.hash(password, 10);
@@ -105,7 +96,6 @@ async function main() {
   const removedDepartmentIds = removedDepartments.map((department) => department.id);
   if (removedDepartmentIds.length) {
     await prisma.issueType.updateMany({ where: { companyId: company.id, departmentId: { in: removedDepartmentIds } }, data: { active: false } });
-    await prisma.pagerDevice.updateMany({ where: { companyId: company.id, departmentId: { in: removedDepartmentIds } }, data: { active: false } });
   }
 
   const issueSeeds = [
@@ -166,9 +156,11 @@ async function main() {
   ]);
 
   const admin = await user("admin", "Admin User", Role.ADMIN, company.id, "admin123");
+  // The master admin: opens and switches between every company, and adds companies
+  await prisma.user.update({ where: { id: admin.user.id }, data: { isMasterAdmin: true } });
   const manager = await user("manager", "Plant Manager", Role.MANAGER, company.id, "manager123");
   const operator = await user("operator", "Line Operator", Role.OPERATOR, company.id, "operator123");
-  const quality = await user("quality", "Quality Pager User", Role.RESPONDER, company.id, "quality123");
+  const quality = await user("quality", "Quality User", Role.RESPONDER, company.id, "quality123");
   const supervisor = await user("supervisor", "Supervisor User", Role.RESPONDER, company.id, "supervisor123");
   const maintenance = await user("maintenance", "Maintenance User", Role.RESPONDER, company.id, "maintenance123");
   const viewer = await user("viewer", "Board Viewer", Role.VIEWER, company.id, "viewer123");
@@ -187,26 +179,6 @@ async function main() {
   await resetScopes(maintenance.membership.id, [{ scopeType: ScopeType.DEPARTMENT, scopeId: departments["Maintenance"].id }]);
   await resetScopes(viewer.membership.id, [{ scopeType: ScopeType.DEPARTMENT, scopeId: departments["Quality"].id }]);
 
-  const pagerTokens = [
-    ["Quality M5 Pager", "Quality", "demo-quality-pager-token"],
-    ["Supervisor M5 Pager", "Supervisor", "demo-supervisor-pager-token"]
-  ] as const;
-
-  for (const [name, departmentName, rawToken] of pagerTokens) {
-    await prisma.pagerDevice.upsert({
-      where: { tokenHash: tokenHash(rawToken) },
-      update: { name, departmentId: departments[departmentName].id, active: true, tokenFingerprint: tokenFingerprint(rawToken) },
-      create: {
-        companyId: company.id,
-        departmentId: departments[departmentName].id,
-        name,
-        tokenHash: tokenHash(rawToken),
-        tokenFingerprint: tokenFingerprint(rawToken),
-        active: true
-      }
-    });
-  }
-
   console.log("Seed complete.");
   console.log("Demo users:");
   console.log("  admin / admin123");
@@ -215,9 +187,6 @@ async function main() {
   console.log("  quality / quality123");
   console.log("  supervisor / supervisor123");
   console.log("  viewer / viewer123");
-  console.log("Demo pager tokens:");
-  console.log("  Quality: demo-quality-pager-token");
-  console.log("  Supervisor: demo-supervisor-pager-token");
 }
 
 main()

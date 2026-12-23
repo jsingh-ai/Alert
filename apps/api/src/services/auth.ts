@@ -30,6 +30,7 @@ declare module "fastify" {
     authenticate: (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
     requireAdmin: (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
     requireManagerOrAdmin: (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
+    requireMasterAdmin: (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
   }
 }
 
@@ -38,6 +39,40 @@ export async function getMembershipContext(membershipId: string) {
     where: { id: membershipId },
     include: { user: true, company: true, scopes: true }
   });
+}
+
+/**
+ * The companies someone can open or switch to. The master admin: every active company. Anyone else: the active
+ * companies they have an active membership in.
+ */
+export async function companiesFor(user: Pick<User, "id" | "isMasterAdmin">) {
+  if (user.isMasterAdmin) {
+    return prisma.company.findMany({ where: { active: true }, select: { id: true, name: true, slug: true }, orderBy: { name: "asc" } });
+  }
+  const memberships = await prisma.membership.findMany({
+    where: { userId: user.id, active: true, company: { active: true } },
+    select: { company: { select: { id: true, name: true, slug: true } } },
+    orderBy: { company: { name: "asc" } }
+  });
+  return memberships.map((membership) => membership.company);
+}
+
+/**
+ * The membership someone signs in to a company with, or null if they can't open it. The master admin can open every
+ * active company: the first time, they get an Admin membership there (company admins never see it: adminRoutes.ts).
+ */
+export async function membershipForCompany(user: Pick<User, "id" | "active" | "isMasterAdmin">, companyId: string) {
+  if (!user.active) return null;
+  const company = await prisma.company.findFirst({ where: { id: companyId, active: true }, select: { id: true } });
+  if (!company) return null;
+  if (user.isMasterAdmin) {
+    return prisma.membership.upsert({
+      where: { userId_companyId: { userId: user.id, companyId } },
+      update: { role: "ADMIN", active: true },
+      create: { userId: user.id, companyId, role: "ADMIN", active: true }
+    });
+  }
+  return prisma.membership.findFirst({ where: { userId: user.id, companyId, active: true } });
 }
 
 export function signSession(app: FastifyInstance, membership: Membership) {
@@ -100,6 +135,15 @@ export const authPlugin = fp(async (app) => {
     if (reply.sent) return;
     if (request.membershipContext?.role !== "ADMIN") {
       return reply.code(403).send({ success: false, error: "Admin role required." });
+    }
+  });
+
+  // The master admin only: adding companies and turning them on and off (platformRoutes.ts)
+  app.decorate("requireMasterAdmin", async (request: FastifyRequest, reply: FastifyReply) => {
+    await app.authenticate(request, reply);
+    if (reply.sent) return;
+    if (!request.membershipContext?.user.isMasterAdmin) {
+      return reply.code(403).send({ success: false, error: "Only the master admin can do this." });
     }
   });
 

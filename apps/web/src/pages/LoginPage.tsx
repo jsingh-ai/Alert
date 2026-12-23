@@ -16,8 +16,7 @@ import {
   UserIcon,
   LockIcon,
   EyeIcon,
-  EyeOffIcon,
-  ChevronRightIcon
+  EyeOffIcon
 } from "../components/icons";
 import polytexLogo from "../assets/logos/polytex.svg";
 import starpakLogo from "../assets/logos/starpak.svg";
@@ -31,7 +30,6 @@ import "../styles/login.css";
 
 type Icon = (props: SVGProps<SVGSVGElement>) => ReactElement;
 
-type WorkspaceOption = { companyId: string; companyName: string; role?: string };
 
 const SIBLING_LOGOS = [
   { name: "Polytex", src: polytexLogo },
@@ -45,7 +43,7 @@ const SIBLING_LOGOS = [
 const WORKFLOW_STEPS: { icon: Icon; title: string; body: string }[] = [
   { icon: BoltIcon, title: "Call for help", body: "Operators raise an alert from the machine in one tap." },
   { icon: LayersIcon, title: "Routed to the right team", body: "Quality, maintenance or supervisors are notified instantly." },
-  { icon: BellRingIcon, title: "Accepted anywhere", body: "Responders accept calls from their phone or pager." },
+  { icon: BellRingIcon, title: "Accepted anywhere", body: "Responders accept calls from their phone." },
   { icon: CheckCircleIcon, title: "Closed out on the machine", body: "Every alert is logged and visible in real time." }
 ];
 
@@ -78,19 +76,18 @@ export function LoginPage() {
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [capsLock, setCapsLock] = useState(false);
-  const [companies, setCompanies] = useState<WorkspaceOption[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [showDepartments, setShowDepartments] = useState(false);
   const [selectedDepartment, setSelectedDepartment] = useState("");
   const [selectedCompany, setSelectedCompany] = useState("");
 
-  async function submit(companyId?: string) {
+  async function submit() {
     setBusy(true);
     setError("");
     try {
-      const result = await login(username, password, companyId);
-      if (result?.needsCompany) setCompanies(result.companies ?? []);
+      // Opens the company they last worked in; they switch company inside the app
+      await login(username, password);
     } catch (err) {
       setError(errorMessage(err, "Sign-in failed. Check your username and password."));
     } finally {
@@ -130,8 +127,6 @@ export function LoginPage() {
     if (key === "department") setShowDepartments((current) => !current);
     else void demo(key);
   }
-
-  const choosingWorkspace = companies.length > 0;
 
   return (
     <div className="login-page">
@@ -198,26 +193,12 @@ export function LoginPage() {
           <div className="login-card">
             <header className="login-card-header">
               <img className="login-card-logo" src={fiveStarLogo} alt="Five Star Family of Companies" />
-              <h2>{choosingWorkspace ? "Choose a workspace" : "Sign in"}</h2>
-              <p>{choosingWorkspace ? "Your account has access to several companies." : "Welcome back to ProcessGuard Workflow."}</p>
+              <h2>Sign in</h2>
+              <p>Welcome back to ProcessGuard Workflow.</p>
             </header>
 
             {error && <div className="login-error" role="alert">{error}</div>}
 
-            {choosingWorkspace ? (
-              <div className="login-workspaces">
-                {companies.map((company) => (
-                  <button type="button" key={company.companyId} className="login-workspace" onClick={() => submit(company.companyId)} disabled={busy}>
-                    <span className="login-workspace-name">{company.companyName}</span>
-                    {company.role && <span className="login-workspace-role">{company.role}</span>}
-                    <ChevronRightIcon className="login-workspace-chevron" />
-                  </button>
-                ))}
-                <button type="button" className="login-text-button" onClick={() => setCompanies([])} disabled={busy}>
-                  Back to sign in
-                </button>
-              </div>
-            ) : (
               <form className="login-form" onSubmit={onSubmit} noValidate>
                 <div className="login-field">
                   <label htmlFor="login-username">Username</label>
@@ -270,9 +251,8 @@ export function LoginPage() {
                   {busy ? "Signing in…" : "Sign in"}
                 </button>
               </form>
-            )}
 
-            {!choosingWorkspace && quickProfiles.length > 0 && (
+            {quickProfiles.length > 0 && (
               <div className="login-quick">
                 <div className="login-quick-divider"><span>Quick access</span></div>
                 <div className="login-quick-grid" style={{ "--lp-quick-cols": quickProfiles.length } as CSSProperties}>

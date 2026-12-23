@@ -23,6 +23,7 @@
  * It never holds up or fails the call: errors are retried a few times, then logged and dropped.
  */
 import { prisma } from "../db.js";
+import { usesServerLinks } from "./companyLinks.js";
 
 type Json = Record<string, any>;
 
@@ -56,7 +57,8 @@ export async function workOrdersOn(companyId: string) {
   const hit = switchCache.get(companyId);
   if (hit && Date.now() - hit.at < 10_000) return hit.on;
   const row = await prisma.companyPreference.findUnique({ where: { companyId_key: { companyId, key: SWITCH_KEY } } });
-  const on = row?.value === true;
+  // The connection in .env is the first company's maintenance app: a company added from Admin -> Companies never uses it
+  const on = row?.value === true && (await usesServerLinks(companyId));
   switchCache.set(companyId, { at: Date.now(), on });
   return on;
 }
@@ -83,7 +85,8 @@ export async function workOrderStatus(companyId: string) {
     row("Technician list", "WORKORDER_TECH_URL", "TECH"),
     row("Catalog (the Section and Failure type lists)", "WORKORDER_CATALOG_URL", "CATALOG")
   ];
-  return { enabled: await workOrdersOn(companyId), dryRun: dryRun(), setup, canTurnOn: setup[0].ok && setup[1].ok };
+  const serverLinks = await usesServerLinks(companyId);
+  return { enabled: await workOrdersOn(companyId), dryRun: dryRun(), setup, canTurnOn: serverLinks && setup[0].ok && setup[1].ok, serverLinks };
 }
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));

@@ -4,6 +4,7 @@ import { config } from "../config.js";
 import { prisma } from "../db.js";
 import { alertCommandLabel } from "../services/alertService.js";
 import { ACTIVE_ALERT_STATUSES } from "../services/permissions.js";
+import { serverLinkCompanyIds } from "../services/companyLinks.js";
 import { sha256 } from "../utils/crypto.js";
 import { formatInTimeZone, parseZonedInput } from "../utils/time.js";
 
@@ -46,14 +47,17 @@ async function authorize(request: FastifyRequest, reply: FastifyReply) {
   reply.header("Cache-Control", "no-store");
 }
 
-/** The one company this key reads: EXTERNAL_API_COMPANY (its slug), or the only active company. */
+/**
+ * The one company this key reads: EXTERNAL_API_COMPANY (its slug), else the only active company that uses the
+ * server links. Companies added from Admin -> Companies don't (companyLinks.ts), so adding one never moves or stops this API.
+ */
 async function companyId() {
-  const companies = await prisma.company.findMany({
-    where: { active: true, ...(config.externalApi.companySlug ? { slug: config.externalApi.companySlug } : {}) },
-    select: { id: true },
-    take: 2
-  });
-  return companies.length === 1 ? companies[0].id : null;
+  if (config.externalApi.companySlug) {
+    const company = await prisma.company.findFirst({ where: { active: true, slug: config.externalApi.companySlug }, select: { id: true } });
+    return company?.id ?? null;
+  }
+  const ids = await serverLinkCompanyIds();
+  return ids.length === 1 ? ids[0] : null;
 }
 
 const callInclude = {
@@ -96,7 +100,7 @@ function serializeCall(alert: CallRow) {
   };
 }
 
-/** Who accepted a call: the signed-in person's name, or the pager's name when it was accepted on a pager. */
+/** Who accepted a call: the signed-in person's name, or the name kept on older calls that have no user. */
 function accepter(alert: { acknowledgedByUser?: { displayName: string; username: string } | null; responderNameText?: string | null }) {
   return alert.acknowledgedByUser ? alert.acknowledgedByUser.displayName || alert.acknowledgedByUser.username : alert.responderNameText || null;
 }
@@ -119,7 +123,7 @@ async function teamIdByName(company: string, name: string) {
 const NO_COMPANY = "Set EXTERNAL_API_COMPANY to a company slug: this server has more than one company.";
 
 export async function externalRoutes(app: FastifyInstance) {
-  const limits = { config: { rateLimit: { max: config.rateLimit.pagerMax, timeWindow: config.rateLimit.timeWindow } } };
+  const limits = { config: { rateLimit: { max: config.rateLimit.externalMax, timeWindow: config.rateLimit.timeWindow } } };
 
   /*
    * Every machine, and for the ones with a call open right now: the team called, its status

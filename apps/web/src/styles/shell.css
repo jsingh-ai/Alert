@@ -62,6 +62,16 @@
 .pg-lockup-text { display: grid; line-height: 1.2; min-width: 0; }
 .pg-lockup-text strong { font-size: 0.98rem; font-weight: 700; white-space: nowrap; }
 .pg-lockup-text span { font-size: 0.68rem; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase; color: #9aa3c7; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* The company line as a dropdown (people with more than one company): the same text as the line above, plus a small arrow */
+.pg-lockup-text .pg-lockup-company {
+  appearance: none; -webkit-appearance: none; min-width: 0; max-width: 100%; margin: 0; padding: 0 1rem 0 0; border: 0; border-radius: 4px;
+  background: transparent url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 24 24' fill='none' stroke='%239aa3c7' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat right center;
+  font: inherit; font-size: 0.68rem; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase; line-height: 1.2; color: #9aa3c7;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer;
+}
+.pg-lockup-text .pg-lockup-company:hover { color: #c3cbe3; }
+.pg-lockup-text .pg-lockup-company:focus-visible { outline: 2px solid rgba(147, 197, 253, 0.8); outline-offset: 2px; }
+.pg-lockup-text .pg-lockup-company option { color: #0f172a; background: #fff; text-transform: none; letter-spacing: normal; }
 .pg-sidebar .pg-collapse {
   flex: none;
   width: 30px;

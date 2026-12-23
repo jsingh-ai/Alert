@@ -161,9 +161,10 @@ export const config = {
         10
       ),
 
-    pagerMax:
+    // The external API's limit. RATE_LIMIT_PAGER_MAX, its old name, is still read so existing .env files keep working.
+    externalMax:
       intFromEnv(
-        process.env.RATE_LIMIT_PAGER_MAX,
+        process.env.RATE_LIMIT_EXTERNAL_MAX ?? process.env.RATE_LIMIT_PAGER_MAX,
         120
       ),
 

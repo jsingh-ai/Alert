@@ -9,7 +9,7 @@ Operator Command
   -> Department Alert
 ```
 
-The operator sees one call. Departments and pagers each receive their own child alert. Managers see the child alerts grouped together as a split-screen command card.
+The operator sees one call. Each department receives its own child alert. Managers see the child alerts grouped together as a split-screen command card.
 
 ## Main web routes
 
@@ -42,20 +42,9 @@ GET  /api/reports/summary
 GET  /api/admin/bootstrap
 ```
 
-## Pager compatibility routes
-
-```text
-GET  /api/andon/pager/alerts/active
-POST /api/andon/pager/alerts/:id/acknowledge
-POST /api/andon/pager/alerts/:id/arrive
-POST /api/andon/pager/alerts/:id/resolve
-```
-
-Aliases are also provided under `/api/pager/...`.
-
 ## Data ownership
 
-PostgreSQL is the source of truth. Browser state is cached with TanStack Query. Socket.IO is used to notify open browser tabs to refresh after alert, command, and admin changes. The physical M5 pager remains REST polling compatible.
+PostgreSQL is the source of truth. Browser state is cached with TanStack Query. Socket.IO is used to notify open browser tabs to refresh after alert, command, and admin changes.
 
 ## Roles
 

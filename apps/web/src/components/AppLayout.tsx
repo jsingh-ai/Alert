@@ -3,6 +3,7 @@ import type { ReactElement, ReactNode, SVGProps } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { NavLink } from "react-router-dom";
 import { api } from "../lib/api";
+import { companyDisplayName } from "../lib/format";
 import { useAuth } from "../lib/auth";
 import type { Alert, NavItem } from "../lib/types";
 import {
@@ -61,6 +62,37 @@ function sectionItems(nav: NavItem[], section: "live" | "insights" | "utility") 
   });
 }
 
+/**
+ * The second line of the sidebar lockup: the company you're in. For someone with more than one company (the master
+ * admin, or anyone who belongs to several) it is a dropdown to move to another, styled exactly like the line it
+ * replaces. The page reloads into the new company, so it always shows the one you're signed in to.
+ */
+function LockupCompany() {
+  const { session, switchCompany } = useAuth();
+  const [busy, setBusy] = useState(false);
+  if (!session) return null;
+  const companies = session.companies ?? [];
+  const current = companyDisplayName(session.company.name);
+  if (companies.length < 2) return <span title={current}>{current}</span>;
+
+  const choose = async (companyId: string) => {
+    if (companyId === session.company.id) return;
+    setBusy(true);
+    try {
+      await switchCompany(companyId);
+    } catch (err) {
+      window.alert(err instanceof Error && err.message ? err.message : "That company couldn't be opened.");
+      setBusy(false);
+    }
+  };
+
+  return (
+    <select className="pg-lockup-company" aria-label="Company" title={current} value={session.company.id} onChange={(event) => void choose(event.target.value)} disabled={busy}>
+      {companies.map((company) => <option key={company.id} value={company.id}>{companyDisplayName(company.name)}</option>)}
+    </select>
+  );
+}
+
 export function AppLayout({ children }: { children: ReactNode }) {
   const { session, logout } = useAuth();
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem("pg_sidebar_collapsed") === "true");
@@ -86,7 +118,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
 
   const waiting = (waitingQuery.data?.data ?? []).filter((alert) => alert.status === "OPEN").length;
   const badges: Record<string, number> = { queue: waiting };
-  const companyLabel = session.company.name === "Five Star Demo" ? "Five Star" : session.company.name;
+  const companyLabel = companyDisplayName(session.company.name);
 
   const renderItem = (item: NavItem) => {
     const meta = NAV_META[item.id];
@@ -113,8 +145,8 @@ export function AppLayout({ children }: { children: ReactNode }) {
           <div className="pg-lockup">
             <div className="pg-mark" aria-hidden="true">PG</div>
             <div className="pg-lockup-text">
-              <strong>ProcessGuard</strong>
-              <span>Workflow</span>
+              <strong>Workflows</strong>
+              <LockupCompany />
             </div>
           </div>
           <button

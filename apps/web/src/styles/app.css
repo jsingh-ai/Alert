@@ -448,7 +448,6 @@ label { display: grid; gap: 0.4rem; color: var(--muted); font-weight: 700; }
 .status-metric span { color: #64748b; font-size: 0.66rem; font-weight: 950; text-transform: uppercase; letter-spacing: 0.06em; }
 .status-metric strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #111827; font-size: 1.35rem; line-height: 1.05; font-weight: 950; }
 .status-metric em { color: #64748b; font-size: 0.76rem; font-style: normal; font-weight: 850; }
-.status-pager-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) auto; }
 .status-pill { justify-self: end; min-width: 72px; padding: 0.28rem 0.5rem; border-radius: 999px; background: #e2e8f0; color: #475569; font-size: 0.68rem; font-style: normal; font-weight: 950; text-align: center; text-transform: capitalize; }
 .status-pill.online { background: #dcfce7; color: #166534; }
 .status-pill.offline, .status-pill.never { background: #fee2e2; color: #991b1b; }

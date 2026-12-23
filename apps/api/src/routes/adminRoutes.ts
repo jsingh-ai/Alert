@@ -5,7 +5,6 @@ import { config } from "../config.js";
 import { prisma } from "../db.js";
 import { flowHost, isTeamsFlowUrl, sendTeamsTest, teamsTargetFor } from "../services/powerAutomateService.js";
 import { setWorkOrdersOn, workOrderStatus } from "../services/workOrders.js";
-import { generatePagerToken, sha256, tokenFingerprint } from "../utils/crypto.js";
 import { ACTIVE_ALERT_STATUSES } from "../services/permissions.js";
 import { getQuickLoginProfiles, normalizeQuickLoginProfiles, QUICK_LOGIN_PROFILES, setQuickLoginProfiles } from "../services/quickLoginService.js";
 import { DEFAULT_REMINDER_SECONDS, canMuteByUser, isQuickLoginUsername, parseReminderSeconds, reminderSettingsByUser, saveCanMute, saveReminderSeconds } from "../services/reminderSettings.js";
@@ -123,14 +122,6 @@ function changed(companyId: string) {
   emitCompany(companyId, "admin.changed", { at: new Date().toISOString() });
 }
 
-function pagerStatus(lastSeenAt: Date | null) {
-  if (!lastSeenAt) return "never";
-  const ageMs = Date.now() - lastSeenAt.getTime();
-  if (ageMs <= 2 * 60_000) return "online";
-  if (ageMs <= 15 * 60_000) return "recent";
-  return "offline";
-}
-
 async function deleteOrConflict(reply: any, action: () => Promise<any>, companyId: string) {
   try {
     const result = await action();
@@ -142,6 +133,65 @@ async function deleteOrConflict(reply: any, action: () => Promise<any>, companyI
     }
     throw error;
   }
+}
+
+/**
+ * The membership of a user this company's admin may manage: in this company, and not the master admin. The master
+ * admin is in every company they've opened, but company admins never see, change or remove them. The master admin
+ * can manage everyone.
+ */
+async function managedMembership(request: any, userId: string) {
+  const isMaster = request.membershipContext?.user.isMasterAdmin === true;
+  return prisma.membership.findFirst({
+    where: { userId, companyId: request.session.companyId, ...(isMaster ? {} : { user: { isMasterAdmin: false } }) },
+    select: { id: true, role: true }
+  });
+}
+
+/** Admins who count toward "at least one active administrator": the master admin's own memberships don't. */
+const companyAdmins = (companyId: string) => ({ companyId, active: true, role: "ADMIN" as const, user: { isMasterAdmin: false } });
+
+/**
+ * The companies this admin manages: the master admin, every active company; anyone else, each active company they
+ * are an active admin of (the one they're signed in to among them). Users can be given access to these only.
+ */
+async function managedCompanies(request: any): Promise<Array<{ id: string; name: string }>> {
+  const user = request.membershipContext?.user;
+  if (!user) return [];
+  if (user.isMasterAdmin) return prisma.company.findMany({ where: { active: true }, select: { id: true, name: true }, orderBy: { name: "asc" } });
+  const memberships = await prisma.membership.findMany({
+    where: { userId: user.id, active: true, role: "ADMIN", company: { active: true } },
+    select: { company: { select: { id: true, name: true } } },
+    orderBy: { company: { name: "asc" } }
+  });
+  return memberships.map((membership) => membership.company);
+}
+
+type OtherCompany = { companyId: string; role: "ADMIN" | "MANAGER" | "OPERATOR" | "RESPONDER" };
+
+/**
+ * The other companies a user should be in, as sent by the Users editor: [{ companyId, role }]. Only companies this
+ * admin manages, never the one being edited in (its role and access come from the rest of the form). undefined: not sent.
+ */
+function parseOtherCompanies(value: unknown, managedIds: string[], currentCompanyId: string): OtherCompany[] | undefined | string {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) return "Companies must be a list.";
+  const out: OtherCompany[] = [];
+  for (const item of value) {
+    const companyId = cleanString((item as any)?.companyId);
+    const role = String((item as any)?.role ?? "");
+    if (!companyId || companyId === currentCompanyId || !managedIds.includes(companyId)) return "One of the companies isn't one you manage.";
+    if (!["ADMIN", "MANAGER", "OPERATOR", "RESPONDER"].includes(role)) return "Pick a role for each company.";
+    if (out.some((entry) => entry.companyId === companyId)) return "A company is listed twice.";
+    out.push({ companyId, role: role as OtherCompany["role"] });
+  }
+  return out;
+}
+
+function badRequest(message: string) {
+  const error = new Error(message) as Error & { statusCode?: number };
+  error.statusCode = 400;
+  return error;
 }
 
 async function updateOwned(reply: any, delegate: any, companyId: string, id: string, data: any, include?: any) {
@@ -160,14 +210,13 @@ export async function adminRoutes(app: FastifyInstance) {
 
   app.get("/api/admin/bootstrap", { preHandler: app.requireAdmin }, async (request) => {
     const companyId = request.session.companyId;
-    const [machineGroups, machines, departments, issueTypes, commandTemplates, users, pagerDevices, quickLoginProfiles] = await Promise.all([
+    const [machineGroups, machines, departments, issueTypes, commandTemplates, users, quickLoginProfiles] = await Promise.all([
       prisma.machineGroup.findMany({ where: { companyId }, orderBy: [{ sortOrder: "asc" }, { name: "asc" }] }),
       prisma.machine.findMany({ where: { companyId }, include: { machineGroup: true }, orderBy: [{ sortOrder: "asc" }, { name: "asc" }] }),
       prisma.department.findMany({ where: { companyId }, orderBy: [{ sortOrder: "asc" }, { name: "asc" }] }),
       prisma.issueType.findMany({ where: { companyId }, include: { department: true }, orderBy: [{ sortOrder: "asc" }, { name: "asc" }] }),
       prisma.commandTemplate.findMany({ where: { companyId }, include: { targets: { include: { department: true, issueType: true }, orderBy: { sortOrder: "asc" } } }, orderBy: [{ sortOrder: "asc" }, { name: "asc" }] }),
-      prisma.user.findMany({ where: { memberships: { some: { companyId } } }, include: { memberships: { where: { companyId }, include: { scopes: true } } }, orderBy: { username: "asc" } }),
-      prisma.pagerDevice.findMany({ where: { companyId }, include: { department: true }, orderBy: { name: "asc" } }),
+      prisma.user.findMany({ where: { memberships: { some: { companyId } }, ...(request.membershipContext?.user.isMasterAdmin ? {} : { isMasterAdmin: false }) }, include: { memberships: { where: { companyId }, include: { scopes: true } } }, orderBy: { username: "asc" } }),
       getQuickLoginProfiles(companyId)
     ]);
     // Which departments have their own Teams link. Only that fact (and the host) goes to the browser, never the link.
@@ -175,8 +224,23 @@ export async function adminRoutes(app: FastifyInstance) {
     const teamsLinkOf = new Map(teamsLinks.map((link) => [link.departmentId, link.webhookUrl]));
     const reminders = await reminderSettingsByUser(companyId);
     const canMute = await canMuteByUser(companyId);
+    // The other companies each person is in: only companies this admin manages are shown
+    const managed = await managedCompanies(request);
+    const otherIds = managed.map((company) => company.id).filter((id) => id !== companyId);
+    const otherMemberships = otherIds.length && users.length
+      ? await prisma.membership.findMany({ where: { userId: { in: users.map((user) => user.id) }, companyId: { in: otherIds }, active: true }, select: { userId: true, companyId: true, role: true, _count: { select: { scopes: true } } } })
+      : [];
+    const companyName = new Map(managed.map((company) => [company.id, company.name]));
+    // People also in a company this admin doesn't manage: only the master admin may change their sign-in
+    const lockedIds = request.membershipContext?.user.isMasterAdmin || !users.length
+      ? new Set<string>()
+      : new Set((await prisma.membership.findMany({ where: { userId: { in: users.map((user) => user.id) }, companyId: { notIn: managed.map((company) => company.id) } }, select: { userId: true } })).map((row) => row.userId));
     const scopedUsers = users.map(({ passwordHash: _hash, ...user }) => ({
       ...user,
+      signInLocked: lockedIds.has(user.id),
+      otherCompanies: otherMemberships
+        .filter((membership) => membership.userId === user.id)
+        .map((membership) => ({ companyId: membership.companyId, companyName: companyName.get(membership.companyId) ?? "", role: membership.role, hasAccess: membership._count.scopes > 0 })),
       active: user.active && Boolean(user.memberships[0]?.active),
       // Seconds between reminder notifications; the shared quick-login accounts are fixed at the default
       reminderSeconds: isQuickLoginUsername(user.username) ? DEFAULT_REMINDER_SECONDS : reminders.get(user.id) ?? DEFAULT_REMINDER_SECONDS,
@@ -190,7 +254,9 @@ export async function adminRoutes(app: FastifyInstance) {
         machineGroups,
         machines,
         departments: departments.map((department) => ({ ...department, teamsLinkSet: teamsLinkOf.has(department.id), teamsLinkHost: flowHost(teamsLinkOf.get(department.id) ?? "") })),
-        issueTypes, commandTemplates, users: scopedUsers, pagerDevices, quickLoginProfiles
+        issueTypes, commandTemplates, users: scopedUsers, quickLoginProfiles,
+        // Companies this admin can give people access to (more than one: the Users editor shows its Companies list)
+        managedCompanies: managed
       }
     };
   });
@@ -220,6 +286,9 @@ export async function adminRoutes(app: FastifyInstance) {
     const enabled = optionalBoolean((request.body as { enabled?: unknown } | undefined)?.enabled);
     if (typeof enabled !== "boolean") return reply.code(400).send({ success: false, error: "The setting must be on or off." });
     const before = await workOrderStatus(companyId);
+    if (enabled && !before.serverLinks) {
+      return reply.code(400).send({ success: false, error: "The work-order connection on this server belongs to another company, so it can't be turned on here." });
+    }
     if (enabled && !before.canTurnOn) {
       return reply.code(400).send({ success: false, error: "The open and close addresses and keys are not set on the server yet. Add them to the server settings first." });
     }
@@ -247,8 +316,7 @@ export async function adminRoutes(app: FastifyInstance) {
       departmentCount,
       userCount,
       channelCount,
-      messageCount,
-      pagers
+      messageCount
     ] = await Promise.all([
       getRealtimeStats(companyId),
       prisma.andonAlert.count({ where: { companyId, status: { in: [...ACTIVE_ALERT_STATUSES] } } }),
@@ -256,14 +324,9 @@ export async function adminRoutes(app: FastifyInstance) {
       prisma.andonAlert.count({ where: { companyId, resolvedAt: { gte: todayStart } } }),
       prisma.machine.count({ where: { companyId } }),
       prisma.department.count({ where: { companyId } }),
-      prisma.user.count({ where: { memberships: { some: { companyId } } } }),
+      prisma.user.count({ where: { memberships: { some: { companyId } }, isMasterAdmin: false } }),
       prisma.communicationChannel.count({ where: { companyId, archivedAt: null } }),
-      prisma.communicationMessage.count({ where: { companyId } }),
-      prisma.pagerDevice.findMany({
-        where: { companyId },
-        select: { id: true, name: true, active: true, lastSeenAt: true, department: { select: { name: true, active: true } } },
-        orderBy: { name: "asc" }
-      })
+      prisma.communicationMessage.count({ where: { companyId } })
     ]);
 
     const memory = process.memoryUsage();
@@ -298,15 +361,7 @@ export async function adminRoutes(app: FastifyInstance) {
           users: userCount,
           channels: channelCount,
           messages: messageCount
-        },
-        pagers: pagers.map((pager) => ({
-          id: pager.id,
-          name: pager.name,
-          departmentName: pager.department.name,
-          active: pager.active,
-          lastSeenAt: pager.lastSeenAt,
-          status: pager.active && pager.department.active ? pagerStatus(pager.lastSeenAt) : "disabled"
-        }))
+        }
       }
     };
   });
@@ -455,7 +510,8 @@ export async function adminRoutes(app: FastifyInstance) {
 
   app.delete("/api/admin/departments/:id", adminWriteOptions, async (request, reply) => {
     const params = request.params as { id: string };
-    return deleteOrConflict(reply, () => prisma.department.delete({ where: { id: params.id, companyId: request.session.companyId } }), request.session.companyId);
+    const companyId = request.session.companyId;
+    return deleteOrConflict(reply, () => prisma.department.delete({ where: { id: params.id, companyId } }), companyId);
   });
 
   app.post("/api/admin/issue-types", adminWriteOptions, async (request, reply) => {
@@ -612,6 +668,9 @@ export async function adminRoutes(app: FastifyInstance) {
     if (typeof access === "string") return reply.code(400).send({ success: false, error: access });
     const problem = accessProblem(String(role), access) ?? await accessInCompany(request.session.companyId, access);
     if (problem) return reply.code(400).send({ success: false, error: problem });
+    const managedIds = (await managedCompanies(request)).map((company) => company.id);
+    const others = parseOtherCompanies((request.body as { companies?: unknown }).companies, managedIds, request.session.companyId);
+    if (typeof others === "string") return reply.code(400).send({ success: false, error: others });
     const passwordHash = await bcrypt.hash(body.password, 10);
     try {
       const item = await prisma.$transaction(async (tx) => {
@@ -626,12 +685,15 @@ export async function adminRoutes(app: FastifyInstance) {
         });
         const rows = scopeRows(user.memberships[0].id, access);
         if (rows.length) await tx.membershipScope.createMany({ data: rows });
+        // Their other companies: the role only; what they cover there is set in that company
+        for (const other of others ?? []) await tx.membership.create({ data: { userId: user.id, companyId: other.companyId, role: other.role, active: true } });
         if (reminderSeconds !== undefined && role === "RESPONDER" && !isQuickLoginUsername(username)) await saveReminderSeconds(tx, request.session.companyId, user.id, reminderSeconds);
         if (canMuteNotifications !== undefined && role === "RESPONDER" && !isQuickLoginUsername(username)) await saveCanMute(tx, request.session.companyId, user.id, canMuteNotifications);
         const { passwordHash: _hash, ...safe } = user;
         return safe;
       });
       changed(request.session.companyId);
+      for (const other of others ?? []) changed(other.companyId);
       return { success: true, data: item };
     } catch (error: any) {
       if (error?.code === "P2002") {
@@ -672,12 +734,25 @@ export async function adminRoutes(app: FastifyInstance) {
     const access = body.access === undefined ? undefined : parseAccess(body.access);
     if (typeof access === "string") return reply.code(400).send({ success: false, error: access });
 
-    if (Object.keys(userData).length === 0 && Object.keys(membershipData).length === 0 && !access && reminderSeconds === undefined && canMuteNotifications === undefined) {
+    const managedIds = (await managedCompanies(request)).map((company) => company.id);
+    const others = parseOtherCompanies((request.body as { companies?: unknown }).companies, managedIds, request.session.companyId);
+    if (typeof others === "string") return reply.code(400).send({ success: false, error: others });
+
+    if (Object.keys(userData).length === 0 && Object.keys(membershipData).length === 0 && !access && reminderSeconds === undefined && canMuteNotifications === undefined && others === undefined) {
       return reply.code(400).send({ success: false, error: "No changes provided." });
     }
 
-    const allowed = await prisma.membership.findFirst({ where: { userId: params.id, companyId: request.session.companyId }, select: { id: true, role: true } });
+    const allowed = await managedMembership(request, params.id);
     if (!allowed) return reply.code(404).send({ success: false, error: "User not found." });
+    // Username, name and password belong to the person, not the company. For someone who is also in a company this
+    // admin doesn't manage, only the master admin can change them (else one company's admin could sign in as them in
+    // a company they have no say over). An admin of every company the person is in can.
+    if (!request.membershipContext?.user.isMasterAdmin && (username !== undefined || displayName !== undefined || password)) {
+      const current = await prisma.user.findUniqueOrThrow({ where: { id: params.id }, select: { username: true, displayName: true } });
+      const changesSignIn = (username !== undefined && username !== current.username) || (displayName !== undefined && displayName !== current.displayName) || Boolean(password);
+      const elsewhere = changesSignIn ? await prisma.membership.count({ where: { userId: params.id, companyId: { notIn: managedIds } } }) : 0;
+      if (elsewhere) return reply.code(403).send({ success: false, error: "This person is also in a company you don't manage, so only the master admin can change their username, name or password." });
+    }
     // Viewer is retired: an existing viewer keeps working until changed, but nobody becomes one
     if (role === "VIEWER" && allowed.role !== "VIEWER") return reply.code(400).send({ success: false, error: "Viewer is no longer used. Pick Operator, Responder, Manager or Admin." });
     if (access) {
@@ -695,7 +770,7 @@ export async function adminRoutes(app: FastifyInstance) {
         const membership = await tx.membership.findUniqueOrThrow({ where: { id: allowed.id }, select: { active: true, role: true } });
         const removesAdminAccess = membership.active && membership.role === "ADMIN" && (active === false || (role !== undefined && role !== "ADMIN"));
         if (removesAdminAccess) {
-          const activeAdminCount = await tx.membership.count({ where: { companyId: request.session.companyId, active: true, role: "ADMIN" } });
+          const activeAdminCount = await tx.membership.count({ where: companyAdmins(request.session.companyId) });
           if (activeAdminCount <= 1) {
             const error = new Error("At least one active administrator is required.") as Error & { statusCode?: number };
             error.statusCode = 400;
@@ -710,6 +785,27 @@ export async function adminRoutes(app: FastifyInstance) {
           if (rows.length) await tx.membershipScope.createMany({ data: rows });
         }
         if (active) await tx.user.update({ where: { id: params.id }, data: { active: true } });
+        // Their other companies (only ones this admin manages): added, role changed, or taken away
+        if (others !== undefined) {
+          for (const otherId of managedIds.filter((id) => id !== request.session.companyId)) {
+            const want = others.find((entry) => entry.companyId === otherId);
+            const existing = await tx.membership.findUnique({ where: { userId_companyId: { userId: params.id, companyId: otherId } }, select: { id: true, role: true, active: true } });
+            const losesAdmin = existing?.active && existing.role === "ADMIN" && (!want || want.role !== "ADMIN");
+            if (losesAdmin && (await tx.membership.count({ where: companyAdmins(otherId) })) <= 1) {
+              const name = (await tx.company.findUnique({ where: { id: otherId }, select: { name: true } }))?.name ?? "that company";
+              throw badRequest(`${name} needs at least one active administrator.`);
+            }
+            if (want && !existing) {
+              await tx.membership.create({ data: { userId: params.id, companyId: otherId, role: want.role, active: true } });
+            } else if (want && existing && (existing.role !== want.role || !existing.active)) {
+              // A new role there starts with nothing picked: what they cover is set in that company
+              if (existing.role !== want.role) await tx.membershipScope.deleteMany({ where: { membershipId: existing.id } });
+              await tx.membership.update({ where: { id: existing.id }, data: { role: want.role, active: true } });
+            } else if (!want && existing?.active) {
+              await tx.membership.update({ where: { id: existing.id }, data: { active: false } });
+            }
+          }
+        }
         if (reminderSeconds !== undefined || canMuteNotifications !== undefined) {
           const who = await tx.user.findUniqueOrThrow({ where: { id: params.id }, select: { username: true } });
           if (!isQuickLoginUsername(who.username)) {
@@ -722,6 +818,7 @@ export async function adminRoutes(app: FastifyInstance) {
         return { ...safe, active: user.active && Boolean(user.memberships[0]?.active) };
       });
       changed(request.session.companyId);
+      for (const otherId of others === undefined ? [] : managedIds.filter((id) => id !== request.session.companyId)) changed(otherId);
       return { success: true, data: item };
     } catch (error: any) {
       if (error?.code === "P2002") {
@@ -733,12 +830,12 @@ export async function adminRoutes(app: FastifyInstance) {
 
   app.delete("/api/admin/users/:id", adminWriteOptions, async (request, reply) => {
     const params = request.params as { id: string };
-    const allowed = await prisma.membership.findFirst({ where: { userId: params.id, companyId: request.session.companyId }, select: { id: true } });
+    const allowed = await managedMembership(request, params.id);
     if (!allowed) return reply.code(404).send({ success: false, error: "User not found." });
     const item = await prisma.$transaction(async (tx) => {
       const membership = await tx.membership.findUniqueOrThrow({ where: { id: allowed.id }, select: { active: true, role: true } });
       if (membership.active && membership.role === "ADMIN") {
-        const activeAdminCount = await tx.membership.count({ where: { companyId: request.session.companyId, active: true, role: "ADMIN" } });
+        const activeAdminCount = await tx.membership.count({ where: companyAdmins(request.session.companyId) });
         if (activeAdminCount <= 1) {
           const error = new Error("At least one active administrator is required.") as Error & { statusCode?: number };
           error.statusCode = 400;
@@ -757,10 +854,8 @@ export async function adminRoutes(app: FastifyInstance) {
   app.get("/api/admin/users/:userId/scopes", { preHandler: app.requireAdmin }, async (request, reply) => {
     const params = request.params as { userId: string };
     const companyId = request.session.companyId;
-    const membership = await prisma.membership.findFirst({
-      where: { userId: params.userId, companyId },
-      include: { scopes: true }
-    });
+    const managed = await managedMembership(request, params.userId);
+    const membership = managed ? await prisma.membership.findUnique({ where: { id: managed.id }, include: { scopes: true } }) : null;
     if (!membership) return reply.code(404).send({ success: false, error: "User not found." });
     const [departments, machineGroups, machines] = await Promise.all([
       prisma.department.findMany({ where: { companyId }, orderBy: [{ sortOrder: "asc" }, { name: "asc" }] }),
@@ -809,7 +904,7 @@ export async function adminRoutes(app: FastifyInstance) {
       return reply.code(400).send({ success: false, error: "Duplicate scopes are not allowed." });
     }
 
-    const membership = await prisma.membership.findFirst({ where: { userId: params.userId, companyId }, select: { id: true, role: true } });
+    const membership = await managedMembership(request, params.userId);
     if (!membership) return reply.code(404).send({ success: false, error: "User not found." });
     const roleProblem = membership.role === "VIEWER" ? null : accessProblem(membership.role, { departmentIds, machineGroupIds, machineIds });
     if (roleProblem) return reply.code(400).send({ success: false, error: roleProblem });
@@ -835,50 +930,5 @@ export async function adminRoutes(app: FastifyInstance) {
     });
     changed(companyId);
     return { success: true, data: { scopes: saved } };
-  });
-
-  app.post("/api/admin/pager-devices", adminWriteOptions, async (request, reply) => {
-    const body = request.body as { name?: string; departmentId?: string };
-    const name = cleanString(body.name);
-    if (!name || !body.departmentId) return reply.code(400).send({ success: false, error: "Name and department are required." });
-    const department = await prisma.department.findFirst({ where: { id: body.departmentId, companyId: request.session.companyId, active: true }, select: { id: true } });
-    if (!department) return reply.code(400).send({ success: false, error: "Department is not valid for this company." });
-    const token = generatePagerToken();
-    const item = await prisma.pagerDevice.create({
-      data: { companyId: request.session.companyId, departmentId: body.departmentId, name, tokenHash: sha256(token), tokenFingerprint: tokenFingerprint(token), active: true }
-    });
-    changed(request.session.companyId);
-    return { success: true, data: { ...item, rawToken: token } };
-  });
-
-  app.patch("/api/admin/pager-devices/:id", adminWriteOptions, async (request, reply) => {
-    const params = request.params as { id: string };
-    const body = request.body as { name?: string; active?: boolean; departmentId?: string; rotate?: boolean };
-    const active = optionalBoolean(body.active);
-    if (active === null) return reply.code(400).send({ success: false, error: "Active must be true or false." });
-    const existing = await prisma.pagerDevice.findFirst({ where: { id: params.id, companyId: request.session.companyId }, select: { id: true } });
-    if (!existing) return reply.code(404).send({ success: false, error: "Pager not found." });
-    if (body.departmentId) {
-      const department = await prisma.department.findFirst({ where: { id: body.departmentId, companyId: request.session.companyId, active: true }, select: { id: true } });
-      if (!department) return reply.code(400).send({ success: false, error: "Department is not valid for this company." });
-    }
-    if (body.rotate) {
-      const token = generatePagerToken();
-      await prisma.pagerDevice.updateMany({ where: { id: params.id, companyId: request.session.companyId }, data: { tokenHash: sha256(token), tokenFingerprint: tokenFingerprint(token) } });
-      const item = await prisma.pagerDevice.findFirstOrThrow({ where: { id: params.id, companyId: request.session.companyId } });
-      changed(request.session.companyId);
-      return { success: true, data: { ...item, rawToken: token } };
-    }
-    const data = { name: optionalString(body.name), active, departmentId: body.departmentId };
-    if (Object.values(data).every((value) => value === undefined)) return reply.code(400).send({ success: false, error: "No changes provided." });
-    await prisma.pagerDevice.updateMany({ where: { id: params.id, companyId: request.session.companyId }, data });
-    const item = await prisma.pagerDevice.findFirstOrThrow({ where: { id: params.id, companyId: request.session.companyId } });
-    changed(request.session.companyId);
-    return { success: true, data: item };
-  });
-
-  app.delete("/api/admin/pager-devices/:id", adminWriteOptions, async (request, reply) => {
-    const params = request.params as { id: string };
-    return deleteOrConflict(reply, () => prisma.pagerDevice.delete({ where: { id: params.id, companyId: request.session.companyId } }), request.session.companyId);
   });
 }
